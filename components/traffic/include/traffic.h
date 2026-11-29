@@ -79,6 +79,8 @@ typedef struct {
     uint64_t total_expired;
     uint16_t peak_live_count;
     uint16_t current_live_count;
+    float peak_range_nm; /**< Maximum valid relative range observed since boot. */
+    bool peak_range_valid;
 } traffic_stats_t;
 
 /**
