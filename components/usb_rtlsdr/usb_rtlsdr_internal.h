@@ -129,7 +129,7 @@ extern "C" {
 /* Resampler ratio registers (page1) that set the effective output sample rate
  * from the 28.8 MHz crystal. The 28-bit ratio is split across four byte regs. */
 #define RTL_DEMOD_RSAMP_RATIO0    0x019Fu  /**< Resample ratio [27:24..16].      */
-#define RTL_DEMOD_RSAMP_RATIO1    0x01A0u  /**< Resample ratio [15:8..0].        */
+#define RTL_DEMOD_RSAMP_RATIO1    0x01A1u  /**< Resample ratio [15:8..0].        */
 
 /* Soft reset of the demod sample pipe (page1/off1, bit values per datasheet). */
 #define RTL_DEMOD_SOFT_RST        0x0101u
@@ -243,18 +243,13 @@ extern "C" {
  * scheduling hiccup without an overflow. */
 #define RTLSDR_DEFAULT_RING_BLOCKS   16u
 
-/* USB bulk transfer (URB) sizing. We keep several transfers in flight so the host
- * controller is never starved between completions. Each URB is a multiple of the
- * 512-byte HS bulk max-packet so short-packet handling is rare.
- *
- * SIZED FOR THE P4'S MEMORY: the part has only ~768 KB internal RAM but up to
- * 32 MB PSRAM. The old 256 KiB x 8 = 2 MiB PER DONGLE (4 MiB for two) could never
- * fit internally and alloc_urbs() failed with ESP_ERR_NO_MEM => no streaming. We
- * now use 32 KiB x 8 = 256 KiB per dongle (512 KiB for two), and the host stack's
- * DMA buffers live in PSRAM (CONFIG_USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM). 32 KiB
- * at 4.8 MB/s drains in ~6.8 ms; eight in flight keeps the pipe saturated. */
+/* Two 32 KiB bulk transfers allocated per dongle (64 KiB total).
+ * At 2 MS/s with interleaved 8-bit I/Q, a full URB spans 8192 us.
+ * Start with one submission; slot 0 attempts a second after a full completion,
+ * retaining single-URB operation if the host rejects it. DMA buffers use
+ * PSRAM with CONFIG_USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM enabled. */
 #define RTLSDR_URB_SIZE              (32u * 1024u)
-#define RTLSDR_NUM_URBS              8u
+#define RTLSDR_NUM_URBS              2u
 
 /* Maximum number of RTL-SDR dongles this driver owns at once. Slot 0 serves the
  * 1090ES band, slot 1 the 978 MHz UAT band — the role is auto-tiered by stable
@@ -332,20 +327,21 @@ typedef struct {
     usb_transfer_t   *urb[RTLSDR_NUM_URBS];
     volatile uint32_t urbs_inflight;     /**< How many URBs are submitted now.   */
 
-    /* Diagnostic-only callback timing, updated on the USB task. These counters
-     * are sampled/reset outside the callback every ~10 seconds. */
-    int64_t  perf_last_cb_us;
-    uint64_t perf_gap_sum_us;
-    uint64_t perf_copy_sum_us;
-    uint64_t perf_pre_submit_sum_us;
-    uint64_t perf_submit_sum_us;
-    uint32_t perf_gap_max_us;
-    uint32_t perf_copy_max_us;
-    uint32_t perf_count;
+    /* USB task-owned submission and cancellation state. */
+    bool     pipe_probe_attempted;
+    bool     pipe_canceling;
 
     /* ---- the owned IQ ring (no-split; producer = Core-0 completion) ---- */
     RingbufHandle_t  iq_ring;            /**< Allocated at init, one per slot.   */
     uint32_t         block_seq;          /**< Monotonic iq_block_t.seq counter.  */
+    uint64_t         mlat_sample_index;  /**< IQ pairs consumed from USB stream.  */
+    bool             mlat_clock_invalid; /**< Latches after USB stream disruption. */
+    /* Experimental USB-throughput-calibrated clock. Single USB task owns state. */
+    uint64_t         mlat_cal_anchor_sample;
+    uint64_t         mlat_cal_anchor_ticks;
+    uint64_t         mlat_cal_window_sample;
+    int64_t          mlat_cal_window_us;
+    uint32_t         mlat_cal_rate_sps; /**< Smoothed throughput, 0 until initial window. */
 
     /* ---- R820T2 writable-register shadow (no RMW on the chip) ---- */
     uint8_t          r82_shadow[R820T_NUM_REGS];
