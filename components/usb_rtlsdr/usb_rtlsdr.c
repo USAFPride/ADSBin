@@ -970,9 +970,9 @@ static esp_err_t rtl_init_baseband(usb_rtlsdr_dev_t *d)
      */
     err |= rtl_demod_write(d, 0x0019u, 0x05, 1);   /* page0 reg 0x19 */
     err |= rtl_demod_write(d, 0x0006u, 0x80, 1);   /* page0 reg 0x06 */
-    err |= rtl_demod_write(d, 0x000du, 0x83, 1);
+    err |= rtl_demod_write(d, 0x000du, 0x83, 1); 
 
-    /* Experimental RTL2832U digital initialization audit. */
+    /* RTL2832U digital initialization required for continuous IQ acquisition. */
     err |= rtl_demod_write(d, 0x0193u, 0xF0, 1);
     err |= rtl_demod_write(d, 0x0194u, 0x0F, 1);
     err |= rtl_demod_write(d, 0x0111u, 0x00, 1);
@@ -1199,134 +1199,6 @@ static bool push_iq_block(usb_rtlsdr_dev_t *d, const uint8_t *src, uint32_t n_by
  *   saturated and the dongle's FIFO never backs up. The owning device is the `d`
  *   stashed in xfer->context when the URB was allocated.
  */
-#define ADSBIN_USB_COUNTER_TEST 0
-#define ADSBIN_USB_HOUSEKEEPING_DIAG 0
-
-static struct {
-    bool synced;
-    uint8_t expected;
-    uint64_t bytes;
-    uint64_t inside_errors;
-    uint64_t boundary_errors;
-    uint64_t modulo_delta;
-    uint32_t align512;
-    uint32_t align256;
-    uint32_t align32;
-    uint32_t align8;
-    uint32_t align4;
-    uint32_t align2;
-    uint32_t unaligned;
-    uint32_t offset_hist[512];
-    uint32_t delta_hist[256];
-    uint64_t window_bytes;
-    int64_t window_start_us;
-} counter_diag;
-
-static void counter_diag_check(const uint8_t *data,
-                               uint32_t len, int64_t now)
-{
-    for (uint32_t k = 0; k < len; k++) {
-        uint8_t actual = data[k];
-
-        if (counter_diag.synced &&
-            actual != counter_diag.expected) {
-
-            if (k == 0)
-                counter_diag.boundary_errors++;
-            else
-                counter_diag.inside_errors++;
-
-            uint8_t delta =
-                (uint8_t)(actual - counter_diag.expected);
-
-            counter_diag.modulo_delta += delta;
-            counter_diag.delta_hist[delta]++;
-            counter_diag.offset_hist[k & 511u]++;
-
-            if ((k & 511u) == 0)
-                counter_diag.align512++;
-            else if ((k & 255u) == 0)
-                counter_diag.align256++;
-            else if ((k & 31u) == 0)
-                counter_diag.align32++;
-            else if ((k & 7u) == 0)
-                counter_diag.align8++;
-            else if ((k & 3u) == 0)
-                counter_diag.align4++;
-            else if ((k & 1u) == 0)
-                counter_diag.align2++;
-            else
-                counter_diag.unaligned++;
-        }
-
-        counter_diag.expected = (uint8_t)(actual + 1u);
-        counter_diag.synced = true;
-    }
-
-    counter_diag.bytes += len;
-
-    if (counter_diag.window_start_us == 0) {
-        counter_diag.window_start_us = now;
-        return;
-    }
-
-    counter_diag.window_bytes += len;
-
-    int64_t elapsed = now - counter_diag.window_start_us;
-
-    if (elapsed >= 10000000) {
-        uint64_t sps =
-            counter_diag.window_bytes * 1000000ull /
-            ((uint64_t)elapsed * 2ull);
-
-        ESP_LOGI("usb_counter",
-                 "SPS=%llu bytes=%llu inside=%llu "
-                 "boundary=%llu delta_mod256=%llu",
-                 (unsigned long long)sps,
-                 (unsigned long long)counter_diag.bytes,
-                 (unsigned long long)counter_diag.inside_errors,
-                 (unsigned long long)counter_diag.boundary_errors,
-                 (unsigned long long)counter_diag.modulo_delta);
-
-        unsigned top_offset = 0;
-        unsigned top_delta = 0;
-
-        for (unsigned i = 1; i < 512; i++) {
-            if (counter_diag.offset_hist[i] >
-                counter_diag.offset_hist[top_offset])
-                top_offset = i;
-        }
-
-        for (unsigned i = 1; i < 256; i++) {
-            if (counter_diag.delta_hist[i] >
-                counter_diag.delta_hist[top_delta])
-                top_delta = i;
-        }
-
-        ESP_LOGI("usb_align",
-                 "align512=%u align256=%u align32=%u "
-                 "align8=%u align4=%u align2=%u unaligned=%u",
-                 (unsigned)counter_diag.align512,
-                 (unsigned)counter_diag.align256,
-                 (unsigned)counter_diag.align32,
-                 (unsigned)counter_diag.align8,
-                 (unsigned)counter_diag.align4,
-                 (unsigned)counter_diag.align2,
-                 (unsigned)counter_diag.unaligned);
-
-        ESP_LOGI("usb_pattern",
-                 "top_offset=%u offset_hits=%u "
-                 "top_delta=%u delta_hits=%u",
-                 top_offset,
-                 (unsigned)counter_diag.offset_hist[top_offset],
-                 top_delta,
-                 (unsigned)counter_diag.delta_hist[top_delta]);
-
-        counter_diag.window_start_us = now;
-        counter_diag.window_bytes = 0;
-    }
-}
-
 static void bulk_in_cb(usb_transfer_t *xfer)
 {
     usb_rtlsdr_dev_t *d = (usb_rtlsdr_dev_t *)xfer->context;
@@ -1341,50 +1213,10 @@ static void bulk_in_cb(usb_transfer_t *xfer)
 
     int64_t now = adsbin_now_us();
 
-    /* Host-side pipeline observability only: submit-return -> callback-entry
-     * includes HCD/USB service, host scheduling, and ISR-to-task delay.
-     * This is NOT the RF sampling time and must not calibrate Beast ticks. */
-    const uint32_t pipe_urb = (xfer == d->urb[1]) ? 1u : 0u;
-
-    if (d->pipe_last_submit_end_us[pipe_urb] > 0 &&
-        now >= d->pipe_last_submit_end_us[pipe_urb]) {
-        uint64_t wait_us = (uint64_t)(now - d->pipe_last_submit_end_us[pipe_urb]);
-        d->pipe_wait_sum_us += wait_us;
-        if (wait_us > d->pipe_wait_max_us)
-            d->pipe_wait_max_us = wait_us > UINT32_MAX ? UINT32_MAX : (uint32_t)wait_us;
-        d->pipe_wait_count++;
-    }
-    d->pipe_last_submit_end_us[pipe_urb] = 0;
-    uint32_t active = d->urbs_inflight;
-    if (d->pipe_inflight_samples++ == 0 || active < d->pipe_inflight_min)
-        d->pipe_inflight_min = active;
-    if (active > d->pipe_inflight_max) d->pipe_inflight_max = active;
-
-    /* Entry-to-entry gap includes USB/DWC scheduling and host task latency. */
-    if (d->perf_last_cb_us > 0 && now > d->perf_last_cb_us) {
-        uint64_t gap = (uint64_t)(now - d->perf_last_cb_us);
-        d->perf_gap_sum_us += gap;
-        if (gap > d->perf_gap_max_us) {
-            d->perf_gap_max_us = (gap > UINT32_MAX) ? UINT32_MAX : (uint32_t)gap;
-        }
-    }
-    d->perf_last_cb_us = now;
-    int64_t copy_start_us = now;
-
     switch (xfer->status) {
     case USB_TRANSFER_STATUS_COMPLETED: {
         const uint8_t *data = xfer->data_buffer;
         uint32_t       len  = (uint32_t)xfer->actual_num_bytes;
-        if (len == xfer->num_bytes) d->pipe_full_urb_count++;
-        else d->pipe_short_urb_count++;
-
-        const bool counter_test =
-            ADSBIN_USB_COUNTER_TEST && d == &s_ctx.dev[0];
-
-        if (counter_test) {
-            counter_diag_check(data, len, now);
-        }
-
         /* Carve the URB into delivered blocks of block_size_pairs*2 bytes. A
          * trailing partial chunk (rare; short packet) is delivered as-is. The
          * block geometry is install-global, so it reads from s_ctx. */
@@ -1395,9 +1227,9 @@ static void bulk_in_cb(usb_transfer_t *xfer)
         uint64_t bytes_here     = 0;   /* IQ bytes actually delivered to the ring.*/
 
 #if defined(CONFIG_ADSBIN_MLAT_CALIBRATE_THROUGHPUT)
-        if (!counter_test) mlat_cal_update(d, now);
+        mlat_cal_update(d, now);
 #endif
-        while (!counter_test && off + 1 < len) {                       /* need at least one pair. */
+        while (off + 1 < len) {                       /* need at least one pair. */
             uint32_t chunk = block_bytes;
             if (off + chunk > len) {
                 chunk = len - off;
@@ -1444,11 +1276,6 @@ static void bulk_in_cb(usb_transfer_t *xfer)
          * and before re-submitting the URB. This is not total callback duration. */
         const uint32_t prestats_us = sample_prestats ?
                                      (uint32_t)(adsbin_now_us() - now) : 0u;
-
-        /* Ring acquire/copy/complete duration, excluding the stats lock. */
-        uint32_t copy_us = (uint32_t)(adsbin_now_us() - copy_start_us);
-        d->perf_copy_sum_us += copy_us;
-        if (copy_us > d->perf_copy_max_us) d->perf_copy_max_us = copy_us;
 
         /* Roll the throughput + overflow counters in one short locked section.
          * total_bytes/total_blocks count what actually reached the ring (matches
@@ -1546,7 +1373,6 @@ static void bulk_in_cb(usb_transfer_t *xfer)
         return;
 
     default:
-        d->pipe_other_status_count++;
         /* Unknown number of samples lost: fail closed for the rest of this boot. */
         d->mlat_clock_invalid = true;
         /* Transient error (timeout/overflow/error) — re-arm and keep going. */
@@ -1558,27 +1384,13 @@ static void bulk_in_cb(usb_transfer_t *xfer)
      * LIGHT restream rather than a full teardown — this is the path that, with a
      * single in-flight URB, used to silently kill the stream forever once the lone
      * re-arm failed. The restream re-submits the URB pool in place. */
-    /* Time spent in callback before the re-arm, and in the submit call itself.
-     * Only integer counters here; no logging/formatting in the hot path. */
     const bool probe_ready =
         xfer->status == USB_TRANSFER_STATUS_COMPLETED &&
         xfer->actual_num_bytes == xfer->num_bytes;
 
-    int64_t submit_start_us = adsbin_now_us();
-    d->perf_pre_submit_sum_us += (uint64_t)(submit_start_us - now);
     esp_err_t err = usb_host_transfer_submit(xfer);
-    int64_t submit_end_us = adsbin_now_us();
-    d->perf_submit_sum_us += (uint64_t)(submit_end_us - submit_start_us);
-    d->perf_count++;
-    uint64_t callback_us = (uint64_t)(submit_end_us - now);
-    d->pipe_callback_sum_us += callback_us;
-    if (callback_us > d->pipe_callback_max_us)
-        d->pipe_callback_max_us = callback_us > UINT32_MAX ? UINT32_MAX : (uint32_t)callback_us;
-    d->pipe_callback_count++;
     if (err == ESP_OK) {
-        d->pipe_last_submit_end_us[pipe_urb] = submit_end_us;
-
-        /* Experimental two-URB pipeline, 1090 MHz slot only. */
+        /* Queue the second URB only after the first full completion (1090 slot). */
         if (d == &s_ctx.dev[0] &&
             probe_ready &&
             !d->pipe_probe_attempted &&
@@ -1595,7 +1407,6 @@ static void bulk_in_cb(usb_transfer_t *xfer)
 
             if (probe_err == ESP_OK) {
                 d->urbs_inflight++;
-                d->pipe_last_submit_end_us[1] = adsbin_now_us();
 
                 ESP_LOGI("usb_pipeline",
                          "slot=%d second URB accepted",
@@ -1656,55 +1467,17 @@ static void free_urbs(usb_rtlsdr_dev_t *d)
     }
 }
 
-/** @brief Submit every URB to start the device's continuous bulk-IN stream. */
+/** @brief Submit the initial URB to start continuous bulk-IN streaming. */
 static esp_err_t submit_urbs(usb_rtlsdr_dev_t *d)
 {
     if (d->urbs_inflight != 0) {
         return ESP_ERR_INVALID_STATE;
     }
 
-    if (ADSBIN_USB_COUNTER_TEST && d == &s_ctx.dev[0]) {
-        esp_err_t test_err =
-            rtl_demod_write(d, 0x0019u, 0x03, 1);
-
-        if (test_err == ESP_OK)
-            test_err = rtl_write_reg(
-                d, RTL_USB_EPA_CTL, RTL_BLK_USB, 0x1002, 2);
-
-        if (test_err == ESP_OK)
-            test_err = rtl_write_reg(
-                d, RTL_USB_EPA_CTL, RTL_BLK_USB, 0x0000, 2);
-
-        if (test_err != ESP_OK) {
-            ESP_LOGE("usb_counter", "Test mode setup failed: %s",
-                     esp_err_to_name(test_err));
-            return test_err;
-        }
-
-        memset(&counter_diag, 0, sizeof(counter_diag));
-        d->mlat_clock_invalid = true;
-
-        ESP_LOGW("usb_counter",
-                 "HARDWARE COUNTER TEST ACTIVE - RF bypassed");
-    }
-
     d->pipe_probe_attempted = false;
     d->pipe_canceling = false;
-    memset(d->pipe_last_submit_end_us, 0,
-           sizeof(d->pipe_last_submit_end_us));
-    /* The HCD double-buffers each pipe (NUM_BUFFERS=2) and rejects a second
-     * concurrent submit while the pipe is still mid command-processing
-     * (ESP_ERR_INVALID_STATE). So we submit ONE URB to start the stream and let
-     * bulk_in_cb re-arm it on every completion to keep the bulk pipe continuously
-     * fed. One in-flight URB plus the HCD's own double-buffer is enough to
-     * saturate the bulk-IN endpoint at 4.8 MB/s.
-     *
-     * We submit ONE URB here to start the stream. Submitting MORE back-to-back at
-     * init starves the second dongle's bring-up (the HCD rejects concurrent submits
-     * with ESP_ERR_INVALID_STATE and the per-URB settle-retry then spins for up to
-     * its deadline EACH, stalling the whole init). One URB starts cleanly; the
-     * bulk_in_cb re-arm keeps it flowing. (Resilience against a transient stall is
-     * handled by recovery on the usb_task, not by a fat init-time URB pool.) */
+    /* Start with one URB; the completion callback attempts the second once.
+     * Back-to-back initial submissions can hit HCD command processing. */
     const uint32_t initial_submit = 1u;
     for (uint32_t i = 0; i < initial_submit; i++) {
         /* The bulk-IN pipe can still be settling immediately after the heavy
@@ -1736,9 +1509,6 @@ static esp_err_t submit_urbs(usb_rtlsdr_dev_t *d)
             return err;
         }
         d->urbs_inflight++;
-        /* Seed the first submit-to-completion interval; subsequent ones are
-         * measured in bulk_in_cb immediately after each successful rearm. */
-        d->pipe_last_submit_end_us[i] = adsbin_now_us();
     }
     return ESP_OK;
 }
@@ -2572,7 +2342,6 @@ static void usb_task(void *arg)
      * Per-device last-seen seq + the timestamp we last saw it advance. */
     uint32_t wd_last_seq[RTLSDR_MAX_DEVICES] = {0};
     int64_t  wd_last_progress_us[RTLSDR_MAX_DEVICES] = {0};
-    int64_t  last_perf_log_us = 0;
 
     while (s_ctx.task_run) {
 
@@ -2591,86 +2360,6 @@ static void usb_task(void *arg)
         task_do_recovery();
         task_try_open_pending();
         task_apply_config();
-
-        /* TEMP: heap leak probe. Log free heap every ~10 s so we can see whether a
-         * slow leak (which would explain the "fine for ~35 min then the stream
-         * wedges" pattern as DMA allocs start failing) is shrinking memory over
-         * time. Watch internal (DMA-capable) AND total free. Remove after diagnosis. */
-        {
-            static int64_t last_heap_log = 0;
-            int64_t hnow = adsbin_now_us();
-            if (ADSBIN_USB_HOUSEKEEPING_DIAG && hnow - last_heap_log > 10000000) {   /* 10 s */
-                last_heap_log = hnow;
-                ESP_LOGW(TAG, "HEAP: internal=%u (min %u) | total=%u (min %u) | largest-internal-block=%u",
-                         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                         (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
-                         (unsigned)heap_caps_get_free_size(MALLOC_CAP_DEFAULT),
-                         (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_DEFAULT),
-                         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
-            }
-        }
-
-        /* Every 10s, report precise callback timing without logging inside the
-         * completion callback. The same usb_task executes both paths, so the
-         * snapshots cannot race another callback on this task. */
-        int64_t perf_now = adsbin_now_us();
-        if (ADSBIN_USB_HOUSEKEEPING_DIAG && perf_now - last_perf_log_us >= 10000000) {
-            last_perf_log_us = perf_now;
-            for (int i = 0; i < (int)RTLSDR_MAX_DEVICES; i++) {
-                usb_rtlsdr_dev_t *d = &s_ctx.dev[i];
-                uint32_t n = d->perf_count;
-                if (n == 0) continue;
-                ESP_LOGW("usb_cbtime",
-                         "slot=%d n=%u GAP_avg_us=%llu GAP_max_us=%u "
-                         "RING_avg_us=%llu RING_max_us=%u "
-                         "PRESUBMIT_avg_us=%llu SUBMIT_avg_us=%llu",
-                         i, (unsigned)n,
-                         (unsigned long long)(d->perf_gap_sum_us / n),
-                         (unsigned)d->perf_gap_max_us,
-                         (unsigned long long)(d->perf_copy_sum_us / n),
-                         (unsigned)d->perf_copy_max_us,
-                         (unsigned long long)(d->perf_pre_submit_sum_us / n),
-                         (unsigned long long)(d->perf_submit_sum_us / n));
-                ESP_LOGW("usb_pipeline",
-                         "slot=%d active_min=%u active_max=%u "
-                         "wait_avg_us=%llu wait_max_us=%u wait_n=%u "
-                         "callback_avg_us=%llu callback_max_us=%u callback_n=%u "
-                         "full=%u short=%u status_other=%u",
-                         i,
-                         (unsigned)(d->pipe_inflight_samples ? d->pipe_inflight_min : 0),
-                         (unsigned)d->pipe_inflight_max,
-                         (unsigned long long)(d->pipe_wait_count ?
-                             d->pipe_wait_sum_us / d->pipe_wait_count : 0),
-                         (unsigned)d->pipe_wait_max_us,
-                         (unsigned)d->pipe_wait_count,
-                         (unsigned long long)(d->pipe_callback_count ?
-                             d->pipe_callback_sum_us / d->pipe_callback_count : 0),
-                         (unsigned)d->pipe_callback_max_us,
-                         (unsigned)d->pipe_callback_count,
-                         (unsigned)d->pipe_full_urb_count,
-                         (unsigned)d->pipe_short_urb_count,
-                         (unsigned)d->pipe_other_status_count);
-                d->pipe_wait_sum_us = 0;
-                d->pipe_callback_sum_us = 0;
-                d->pipe_wait_max_us = 0;
-                d->pipe_callback_max_us = 0;
-                d->pipe_wait_count = 0;
-                d->pipe_callback_count = 0;
-                d->pipe_inflight_min = 0;
-                d->pipe_inflight_max = 0;
-                d->pipe_inflight_samples = 0;
-                d->pipe_full_urb_count = 0;
-                d->pipe_short_urb_count = 0;
-                d->pipe_other_status_count = 0;
-                d->perf_gap_sum_us = 0;
-                d->perf_copy_sum_us = 0;
-                d->perf_pre_submit_sum_us = 0;
-                d->perf_submit_sum_us = 0;
-                d->perf_gap_max_us = 0;
-                d->perf_copy_max_us = 0;
-                d->perf_count = 0;
-            }
-        }
 
         /* Debounced OVERFLOW event from the hot path's drop counter. Aggregate
          * drops across all in-use devices so a burst on either dongle collapses
@@ -2699,12 +2388,7 @@ static void usb_task(void *arg)
             usb_rtlsdr_dev_t *d = &s_ctx.dev[i];
             bool streaming = (d->state == USB_RTLSDR_STATE_STREAMING) && d->want_stream;
 
-            /* Counter mode bypasses the IQ ring.
-             * Watch received USB bytes instead of delivered blocks. */
-            const uint32_t progress =
-                (ADSBIN_USB_COUNTER_TEST && d == &s_ctx.dev[0])
-                ? (uint32_t)d->stats.urb_input_bytes
-                : (uint32_t)d->block_seq;
+            const uint32_t progress = d->block_seq;
             if (!streaming) {
                 /* Not streaming — reset the watchdog baseline so a (re)start isn't
                  * instantly flagged as stalled. */
@@ -2727,7 +2411,7 @@ static void usb_task(void *arg)
         }
 
         /* Yield a tick so the Core-0 IDLE task runs and the task watchdog is fed.
-         * Once real IQ flows at ~4.8 MB/s, usb_host_client_handle_events() always
+         * Once real IQ flows at ~4 MB/s, usb_host_client_handle_events() always
          * has work pending and returns immediately, so without this explicit yield
          * the pump loop never blocks and IDLE0 starves (task_wdt on IDLE0). One
          * tick is negligible against the bulk cadence but guarantees forward
