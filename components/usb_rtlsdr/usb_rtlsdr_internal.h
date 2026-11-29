@@ -129,7 +129,7 @@ extern "C" {
 /* Resampler ratio registers (page1) that set the effective output sample rate
  * from the 28.8 MHz crystal. The 28-bit ratio is split across four byte regs. */
 #define RTL_DEMOD_RSAMP_RATIO0    0x019Fu  /**< Resample ratio [27:24..16].      */
-#define RTL_DEMOD_RSAMP_RATIO1    0x01A0u  /**< Resample ratio [15:8..0].        */
+#define RTL_DEMOD_RSAMP_RATIO1    0x01A1u  /**< Resample ratio [15:8..0].        */
 
 /* Soft reset of the demod sample pipe (page1/off1, bit values per datasheet). */
 #define RTL_DEMOD_SOFT_RST        0x0101u
@@ -254,7 +254,7 @@ extern "C" {
  * DMA buffers live in PSRAM (CONFIG_USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM). 32 KiB
  * at 4.8 MB/s drains in ~6.8 ms; eight in flight keeps the pipe saturated. */
 #define RTLSDR_URB_SIZE              (32u * 1024u)
-#define RTLSDR_NUM_URBS              8u
+#define RTLSDR_NUM_URBS              2u
 
 /* Maximum number of RTL-SDR dongles this driver owns at once. Slot 0 serves the
  * 1090ES band, slot 1 the 978 MHz UAT band — the role is auto-tiered by stable
@@ -342,7 +342,9 @@ typedef struct {
 
     /* USB transfer-pipeline diagnostics. One host client task owns these.
      * Timing is host-observed, never an RF/ADC timestamp. No new USB operations. */
-    int64_t  pipe_last_submit_end_us;
+    int64_t  pipe_last_submit_end_us[RTLSDR_NUM_URBS];
+    bool     pipe_probe_attempted;
+    bool     pipe_canceling;
     uint64_t pipe_wait_sum_us;     /**< Submit return -> next completion callback. */
     uint64_t pipe_callback_sum_us; /**< Callback entry -> submit return. */
     uint32_t pipe_wait_max_us;
