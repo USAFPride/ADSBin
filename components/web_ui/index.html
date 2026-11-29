@@ -100,6 +100,7 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 </div><p id="wireguardSaveNotice" class="small"></p><button id="saveWireGuard" class="primary" type="button">Save WireGuard settings</button>
 </div></section>
 <section id="receiver" hidden>
+<div class="panel"><h2>RF tuner (USB slot 0)</h2><p id="tunerStatus" class="small" role="status">Waiting for telemetry…</p><p class="small">PLL lock is the last hardware check during tuning, not a continuous measurement. Power down before replacing an SDR.</p></div>
 <div class="panel"><h2>Antenna location</h2>
 <p class="small">Enter the antenna's actual WGS-84 latitude and longitude and elevation above mean sea level. This position is used for aircraft range and bearing. Latitude and longitude persist in the established ADSBin configuration; elevation persists in NVS.</p>
 <div class="row">
@@ -474,6 +475,8 @@ async function refresh(){
   const ts=$('tempState');
   ts.textContent=!Number.isFinite(t)?'Unavailable':t>=95?'Critical':t>=80?'Warning':'Normal';
   ts.style.color=!Number.isFinite(t)?'':t>=95?'#ffafbc':t>=80?'#e6be68':'#85e3bd';
+  const mhz=v=>Number.isFinite(v)&&v>0?(v/1000000).toFixed(6)+' MHz':'Unavailable';
+  $('tunerStatus').textContent='Configured RF: '+mhz(d.configured_freq_hz)+' · Programmed LO: '+mhz(d.pll_lo_hz)+' · PLL (last tune): '+(d.pll_locked===true?'Locked':d.pll_locked===false?'Not locked':'Unknown');
   const timestamp=d.mlat_timestamps_enabled;
   $('receiverMlat').textContent=timestamp===true?'Experimental timestamps enabled':timestamp===false?'Disabled':'Unknown';
   const mlat=timestamp===false?'Disabled':timestamp===true?'Enabled — synchronization unknown':'Unknown';
@@ -493,7 +496,7 @@ async function refresh(){
    ' · queued: '+d.beast_queued+' · last socket error: '+d.beast_last_socket_error+
    ' · last successful send: '+(d.beast_last_send_uptime_s ? (d.uptime_s-d.beast_last_send_uptime_s)+' seconds ago' : 'not yet');
   $('raw').textContent=JSON.stringify(d,null,2);
- }catch(err){$('state').textContent='Web link unavailable';$('state').className='state err';$('dashboardMlat').textContent='MLAT: Unknown (status unavailable)';$('mlatStatus').textContent='Unknown — status unavailable';$('receiverMlat').textContent='Unknown';$('temp').textContent='—';$('tempState').textContent='Unavailable';$('tempState').style.color='';$('receiverHealth').textContent='Status unavailable';$('connectivity').textContent='Status unavailable';}
+ }catch(err){$('state').textContent='Web link unavailable';$('state').className='state err';$('dashboardMlat').textContent='MLAT: Unknown (status unavailable)';$('mlatStatus').textContent='Unknown — status unavailable';$('receiverMlat').textContent='Unknown';$('tunerStatus').textContent='Status unavailable';$('temp').textContent='—';$('tempState').textContent='Unavailable';$('tempState').style.color='';$('receiverHealth').textContent='Status unavailable';$('connectivity').textContent='Status unavailable';}
 }
 authState();
 </script></body></html>
