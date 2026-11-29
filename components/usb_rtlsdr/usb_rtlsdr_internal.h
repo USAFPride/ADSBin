@@ -243,16 +243,11 @@ extern "C" {
  * scheduling hiccup without an overflow. */
 #define RTLSDR_DEFAULT_RING_BLOCKS   16u
 
-/* USB bulk transfer (URB) sizing. We keep several transfers in flight so the host
- * controller is never starved between completions. Each URB is a multiple of the
- * 512-byte HS bulk max-packet so short-packet handling is rare.
- *
- * SIZED FOR THE P4'S MEMORY: the part has only ~768 KB internal RAM but up to
- * 32 MB PSRAM. The old 256 KiB x 8 = 2 MiB PER DONGLE (4 MiB for two) could never
- * fit internally and alloc_urbs() failed with ESP_ERR_NO_MEM => no streaming. We
- * now use 32 KiB x 8 = 256 KiB per dongle (512 KiB for two), and the host stack's
- * DMA buffers live in PSRAM (CONFIG_USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM). 32 KiB
- * at 4.8 MB/s drains in ~6.8 ms; eight in flight keeps the pipe saturated. */
+/* Two 32 KiB bulk transfers allocated per dongle (64 KiB total).
+ * At 2 MS/s with interleaved 8-bit I/Q, a full URB spans 8192 us.
+ * Start with one submission; slot 0 attempts a second after a full completion,
+ * retaining single-URB operation if the host rejects it. DMA buffers use
+ * PSRAM with CONFIG_USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM enabled. */
 #define RTLSDR_URB_SIZE              (32u * 1024u)
 #define RTLSDR_NUM_URBS              2u
 
@@ -329,34 +324,9 @@ typedef struct {
     usb_transfer_t   *urb[RTLSDR_NUM_URBS];
     volatile uint32_t urbs_inflight;     /**< How many URBs are submitted now.   */
 
-    /* Diagnostic-only callback timing, updated on the USB task. These counters
-     * are sampled/reset outside the callback every ~10 seconds. */
-    int64_t  perf_last_cb_us;
-    uint64_t perf_gap_sum_us;
-    uint64_t perf_copy_sum_us;
-    uint64_t perf_pre_submit_sum_us;
-    uint64_t perf_submit_sum_us;
-    uint32_t perf_gap_max_us;
-    uint32_t perf_copy_max_us;
-    uint32_t perf_count;
-
-    /* USB transfer-pipeline diagnostics. One host client task owns these.
-     * Timing is host-observed, never an RF/ADC timestamp. No new USB operations. */
-    int64_t  pipe_last_submit_end_us[RTLSDR_NUM_URBS];
+    /* USB task-owned submission and cancellation state. */
     bool     pipe_probe_attempted;
     bool     pipe_canceling;
-    uint64_t pipe_wait_sum_us;     /**< Submit return -> next completion callback. */
-    uint64_t pipe_callback_sum_us; /**< Callback entry -> submit return. */
-    uint32_t pipe_wait_max_us;
-    uint32_t pipe_callback_max_us;
-    uint32_t pipe_wait_count;
-    uint32_t pipe_callback_count;
-    uint32_t pipe_inflight_min;
-    uint32_t pipe_inflight_max;
-    uint32_t pipe_inflight_samples;
-    uint32_t pipe_full_urb_count;
-    uint32_t pipe_short_urb_count;
-    uint32_t pipe_other_status_count;
 
     /* ---- the owned IQ ring (no-split; producer = Core-0 completion) ---- */
     RingbufHandle_t  iq_ring;            /**< Allocated at init, one per slot.   */
