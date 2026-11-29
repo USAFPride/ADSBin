@@ -42,7 +42,7 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 <h2 id="authTitle">ADSBin login</h2><p id="authHelp" class="small"></p><form id="authForm"><label for="authPass">Device password</label><input id="authPass" type="password" required autocomplete="current-password"><div id="authConfirmRow" hidden style="margin-top:14px"><label for="authConfirm">Confirm device password</label><input id="authConfirm" type="password" autocomplete="new-password"></div><p class="small" id="authMessage" role="status"></p><button class="primary" id="authSubmit">Login</button></form></div>
 <div id="app" hidden>
 <nav aria-label="Sections">
-<button class="active" data-tab="dashboard">Dashboard</button><button data-tab="network">Network</button><button data-tab="wireguard">WireGuard</button><button data-tab="receiver">Receiver</button><button data-tab="security">Security</button><button data-tab="system">System</button><button id="logout" type="button">Logout</button>
+<button class="active" data-tab="dashboard">Dashboard</button><button data-tab="network">Network</button><button data-tab="vpn">VPN</button><button data-tab="receiver">Receiver</button><button data-tab="security">Security</button><button data-tab="system">System</button><button id="logout" type="button">Logout</button>
 </nav>
 <section id="dashboard">
 <div class="panel operational-panel">
@@ -55,7 +55,7 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 </div>
 <div class="service-list" role="status">
 <div id="wifiHealth" class="service muted"><span class="service-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0m-11 4a6 6 0 0 1 8 0"/><circle cx="12" cy="20" r=".8" fill="currentColor"/></svg></span><span class="service-name">Wi-Fi</span><span class="service-text">Unknown</span></div>
-<div id="wgHealth" class="service muted"><span class="service-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 8 3v6c0 4.5-3.4 7.5-8 9-4.6-1.5-8-4.5-8-9V6z"/><rect x="9" y="10" width="6" height="5" rx="1"/><path d="M10 10V8a2 2 0 0 1 4 0v2"/></svg></span><span class="service-name">WireGuard</span><span class="service-text">Unknown</span></div>
+<div id="wgHealth" class="service muted"><span class="service-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 8 3v6c0 4.5-3.4 7.5-8 9-4.6-1.5-8-4.5-8-9V6z"/><rect x="9" y="10" width="6" height="5" rx="1"/><path d="M10 10V8a2 2 0 0 1 4 0v2"/></svg></span><span class="service-name">VPN</span><span class="service-text">Unknown</span></div>
 <div id="receiverHealth" class="service muted"><span class="service-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5a10 10 0 0 0 0 14m14-14a10 10 0 0 1 0 14M8 8a5.7 5.7 0 0 0 0 8m8-8a5.7 5.7 0 0 1 0 8"/><circle cx="12" cy="12" r="1.5"/></svg></span><span class="service-name">RF</span><span class="service-text">Unknown</span></div>
 <div id="beastHealth" class="service muted"><span class="service-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="5" rx="1"/><rect x="2" y="16" width="6" height="5" rx="1"/><rect x="16" y="16" width="6" height="5" rx="1"/><path d="M12 8v4m-7 4v-4h14v4"/></svg></span><span class="service-name">Beast</span><span class="service-text">Unknown</span></div>
 <div id="dashboardMlat" class="service muted"><span class="service-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="m12 12 8-8M12 3v2m0 14v2M3 12h2m14 0h2"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></svg></span><span class="service-name">MLAT</span><span class="service-text">Unknown</span></div>
@@ -91,7 +91,7 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 <p id="wifiTestStatus" class="small" role="status">Wi-Fi connection test not started.</p>
 </div>
 <div class="panel"><h2>Beast forwarding</h2>
-<p class="small">Forward validated aircraft frames to a saved Beast TCP destination reachable over LAN or WireGuard.</p>
+<p class="small">Forward validated aircraft frames to a saved Beast TCP destination reachable over LAN or VPN.</p>
 <div class="row">
 <div><label for="beastHost">Beast destination IPv4</label><input id="beastHost" placeholder="198.51.100.20"></div>
 <div><label for="beastPort">Beast TCP port</label><input id="beastPort" type="number" min="1" max="65535" value="30004"></div>
@@ -103,9 +103,11 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 </div>
 <div class="panel"><h2>MLAT</h2><p id="mlatStatus" class="small" role="status">Unknown — waiting for receiver status.</p><p class="small">Synchronization requires explicit status feedback from the remote feeder. A connected Beast socket does not confirm synchronization. Configuration is not available in this build.</p></div>
 </section>
-<section id="wireguard" hidden>
-<div class="panel"><h2>WireGuard client</h2>
-<div class="notice">Credentials are stored in the development vault and never displayed after saving. WireGuard tunnel activation is not implemented in this PR.</div>
+<section id="vpn" hidden>
+<div class="panel"><h2>VPN configuration</h2>
+<div class="row"><div><label for="vpnProtocol">VPN protocol</label><select id="vpnProtocol"><option value="wireguard" selected>WireGuard</option></select><p class="small">WireGuard is the initial protocol. Additional protocols may be added in future releases.</p></div></div>
+<div id="wireguardConfig"><h2 style="margin-top:20px">WireGuard client</h2>
+<div class="notice">Credentials are stored in the development vault and never displayed after saving. WireGuard tunnel activation is not yet implemented.</div>
 <div class="row">
 <div><label for="wgPriv">Client private key</label><input id="wgPriv" type="password" autocomplete="off" placeholder="Base64 private key; blank keeps saved key"></div>
 <div><label for="wgPsk">Preshared key (optional)</label><input id="wgPsk" type="password" autocomplete="off" placeholder="Blank keeps saved key"></div><div><label for="wgPub">Server public key</label><input id="wgPub" type="text" autocomplete="off"></div>
@@ -113,7 +115,7 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 <div><label for="wgPort">UDP port</label><input id="wgPort" type="number" value="51820" min="1" max="65535"></div>
 <div><label for="wgIP">Tunnel IPv4</label><input id="wgIP" placeholder="192.0.2.20"></div>
 </div><p id="wireguardSaveNotice" class="small"></p><button id="saveWireGuard" class="primary" type="button">Save WireGuard settings</button>
-</div></section>
+</div></div></section>
 <section id="receiver" hidden>
 <div class="panel"><h2>RF tuner (USB slot 0)</h2><p id="tunerStatus" class="small" role="status">Waiting for telemetry…</p><p class="small">PLL lock is the last hardware check during tuning, not a continuous measurement. Power down before replacing an SDR.</p></div>
 <div class="panel"><h2>Antenna location</h2>
