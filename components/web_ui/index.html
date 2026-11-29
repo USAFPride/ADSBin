@@ -68,8 +68,8 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 <p class="small">Live ADS-B traffic. Range and bearing require a configured antenna position. Fields not yet received are shown as —.</p>
 <p id="aircraftListState" class="small" role="status">Loading aircraft…</p>
 <div style="overflow-x:auto">
-<table class="aircraft-table"><thead><tr><th>Callsign</th><th>ICAO</th><th>Altitude ft</th><th>Speed kt</th><th>Track</th><th>V/S fpm</th><th>Range NM</th><th>Last seen</th><th>Details</th></tr></thead>
-<tbody id="aircraftList"><tr><td colspan="9" class="small">Waiting for aircraft…</td></tr></tbody></table></div>
+<table class="aircraft-table"><thead><tr><th>Callsign</th><th>ICAO</th><th>Altitude ft</th><th>Speed kt</th><th>Track</th><th>V/S fpm</th><th>Range NM</th><th>Last seen</th></tr></thead>
+<tbody id="aircraftList"><tr><td colspan="8" class="small">Waiting for aircraft…</td></tr></tbody></table></div>
 </div>
 </details>
 </section>
@@ -424,15 +424,10 @@ async function refreshAircraft(){
   const planes=Array.isArray(data.aircraft)?data.aircraft:[];
   planes.sort((a,b)=>(a.callsign||'').localeCompare(b.callsign||'')||a.icao.localeCompare(b.icao));
   const tbody=$('aircraftList');
-  // Preserve expanded aircraft details across the 3-second telemetry redraw.
-  // ICAO is stable even if the aircraft's transmitted callsign changes.
-  const expanded=new Set(Array.from(tbody.querySelectorAll('tr[data-icao]'))
-   .filter(row=>row.querySelector('details')?.open)
-   .map(row=>row.dataset.icao));
   tbody.replaceChildren();
   if(!planes.length){
     const row=document.createElement('tr'),cell=document.createElement('td');
-    cell.colSpan=9;cell.textContent='No aircraft currently tracked.';
+    cell.colSpan=8;cell.textContent='No aircraft currently tracked.';
     row.append(cell);tbody.append(row);
   }else{
     for(const plane of planes){
@@ -451,19 +446,6 @@ async function refreshAircraft(){
        cell.textContent=value==='—s'?'—':value;
        row.append(cell);
       }
-      const detailTd=document.createElement('td');
-      const details=document.createElement('details');
-      details.open=expanded.has(plane.icao);
-      const summary=document.createElement('summary');
-      summary.textContent='View';details.append(summary);
-      const extra=document.createElement('div');extra.className='small';
-      const latitude=fmtNum(plane.latitude,5),longitude=fmtNum(plane.longitude,5);
-      extra.textContent='Lat/Lon: '+latitude+', '+longitude+
-        ' · Bearing: '+fmtNum(plane.bearing_deg,0)+'°'+
-        ' · Aircraft category: '+(plane.category??'—')+
-        ' · Messages: '+(plane.messages??'—')+
-        ' · Altitude type: '+(plane.altitude_ft===undefined?'—':plane.altitude_geometric?'Geometric':'Barometric');
-      details.append(extra);detailTd.append(details);row.append(detailTd);
       tbody.append(row);
     }
   }
