@@ -53,7 +53,6 @@
 #include "freertos/ringbuf.h"
 #include "freertos/semphr.h"
 #include "esp_log.h"
-#include "esp_heap_caps.h"
 #include "esp_intr_alloc.h"   /* ESP_INTR_FLAG_* for the USB host install cfg.  */
 
 #include "usb/usb_host.h"
@@ -972,6 +971,14 @@ static esp_err_t rtl_init_baseband(usb_rtlsdr_dev_t *d)
     err |= rtl_demod_write(d, 0x0006u, 0x80, 1);   /* page0 reg 0x06 */
     err |= rtl_demod_write(d, 0x000du, 0x83, 1);   /* page0 reg 0x0d */
 
+    /* RTL2832U digital initialization required for continuous IQ acquisition. */
+    err |= rtl_demod_write(d, 0x0193u, 0xF0, 1);
+    err |= rtl_demod_write(d, 0x0194u, 0x0F, 1);
+    err |= rtl_demod_write(d, 0x0111u, 0x00, 1);
+    err |= rtl_demod_write(d, 0x0104u, 0x00, 1);
+    err |= rtl_demod_write(d, 0x0061u, 0x60, 1);
+   /* page0 reg 0x0d */
+
     /* ── R820T2 LOW-IF RECEIVE CHAIN (the piece whose absence kept the box deaf
      *    in the air) ─────────────────────────────────────────────────────────
      * The R820T2 is a LOW-IF tuner: it delivers the wanted channel at a fixed
@@ -1087,7 +1094,56 @@ static esp_err_t configure_bias_tee_locked(usb_rtlsdr_dev_t *d)
  *
  * @return true if the block was enqueued; false if dropped (ring full).
  */
-static bool push_iq_block(usb_rtlsdr_dev_t *d, const uint8_t *src, uint32_t n_bytes, int64_t t_cap)
+/* Split conversion prevents multiplication overflow at long uptimes. */
+#if defined(CONFIG_ADSBIN_MLAT_CALIBRATE_THROUGHPUT)
+static uint64_t mlat_cal_delta_ticks(uint64_t sample_pairs, uint32_t rate)
+{
+    return (sample_pairs / rate) * 12000000ULL
+         + ((sample_pairs % rate) * 12000000ULL) / rate;
+}
+
+/* Called only from the USB host client task, once per completed URB.
+ * Rate measurement uses all delivered IQ pairs, including ring-overflow drops.
+ * Reanchor the piecewise clock BEFORE changing the rate, so updates cannot
+ * jump backwards or forwards. This approximates wall time, NOT RF-time proof. */
+static void mlat_cal_update(usb_rtlsdr_dev_t *d, int64_t now)
+{
+    if (d->mlat_cal_window_us == 0) {
+        d->mlat_cal_window_us = now;
+        d->mlat_cal_window_sample = d->mlat_sample_index;
+        return;
+    }
+    const int64_t dt = now - d->mlat_cal_window_us;
+    if (dt < 10000000LL) return; /* Ten-second observation window. */
+    const uint64_t ds = d->mlat_sample_index - d->mlat_cal_window_sample;
+    const uint64_t observed = (ds * 1000000ULL) / (uint64_t)dt;
+    d->mlat_cal_window_us = now;
+    d->mlat_cal_window_sample = d->mlat_sample_index;
+    if (observed < 1500000ULL || observed > 2100000ULL) {
+        /* A stalled USB stream is not a legitimate clock calibration point. */
+        return;
+    }
+    uint32_t next = (uint32_t)observed;
+    if (d->mlat_cal_rate_sps != 0) {
+        const uint64_t progressed = d->mlat_sample_index - d->mlat_cal_anchor_sample;
+        d->mlat_cal_anchor_ticks += mlat_cal_delta_ticks(progressed, d->mlat_cal_rate_sps);
+        d->mlat_cal_anchor_sample = d->mlat_sample_index;
+        /* EMA alpha = 1/4; first valid observation initializes immediately. */
+        next = (uint32_t)(((uint64_t)d->mlat_cal_rate_sps * 3ULL + next) / 4ULL);
+    } else {
+        d->mlat_cal_anchor_sample = d->mlat_sample_index;
+        /* Match the raw sample-count Beast clock at the first calibration,
+         * so timestamps never jump between raw and calibrated test modes. */
+        d->mlat_cal_anchor_ticks =
+            mlat_cal_delta_ticks(d->mlat_sample_index, d->sample_rate_sps);
+    }
+    d->mlat_cal_rate_sps = next;
+    d->stats.mlat_cal_rate_sps = next;
+}
+#endif
+
+static bool push_iq_block(usb_rtlsdr_dev_t *d, const uint8_t *src, uint32_t n_bytes,
+                          int64_t t_cap, uint64_t sample_index)
 {
     /* The ring slot must hold the header plus the payload contiguously so the
      * consumer can read both from one item. */
@@ -1107,6 +1163,18 @@ static bool push_iq_block(usb_rtlsdr_dev_t *d, const uint8_t *src, uint32_t n_by
     blk->n_bytes      = n_bytes;
     blk->seq          = ++d->block_seq;      /* hot-path-private monotonic seq.  */
     blk->t_capture_us = t_cap;
+    blk->sample_index = sample_index;
+    blk->sample_clock_valid = !d->mlat_clock_invalid;
+    blk->cal_beast_ticks = 0;
+    blk->cal_rate_sps = 0;
+#if defined(CONFIG_ADSBIN_MLAT_CALIBRATE_THROUGHPUT)
+    if (d->mlat_cal_rate_sps && !d->mlat_clock_invalid) {
+        blk->cal_rate_sps = d->mlat_cal_rate_sps;
+        blk->cal_beast_ticks = d->mlat_cal_anchor_ticks +
+            mlat_cal_delta_ticks(sample_index - d->mlat_cal_anchor_sample,
+                                 d->mlat_cal_rate_sps);
+    }
+#endif
 
     /* Copy the raw IQ in right after the header (this is the borrowed buffer the
      * consumer reads, valid until it returns the item). */
@@ -1136,29 +1204,18 @@ static void bulk_in_cb(usb_transfer_t *xfer)
 
     /* If we are tearing down (global) or this device stopped streaming, stop
      * re-arming. task_run is process-global; want_stream is per-device. */
-    if (!s_ctx.task_run || !d->want_stream) {
+    if (!s_ctx.task_run || !d->want_stream || d->pipe_canceling) {
+        d->mlat_clock_invalid = true;
         d->urbs_inflight--;
         return;
     }
 
     int64_t now = adsbin_now_us();
 
-    /* Entry-to-entry gap includes USB/DWC scheduling and host task latency. */
-    if (d->perf_last_cb_us > 0 && now > d->perf_last_cb_us) {
-        uint64_t gap = (uint64_t)(now - d->perf_last_cb_us);
-        d->perf_gap_sum_us += gap;
-        if (gap > d->perf_gap_max_us) {
-            d->perf_gap_max_us = (gap > UINT32_MAX) ? UINT32_MAX : (uint32_t)gap;
-        }
-    }
-    d->perf_last_cb_us = now;
-    int64_t copy_start_us = now;
-
     switch (xfer->status) {
     case USB_TRANSFER_STATUS_COMPLETED: {
         const uint8_t *data = xfer->data_buffer;
         uint32_t       len  = (uint32_t)xfer->actual_num_bytes;
-
         /* Carve the URB into delivered blocks of block_size_pairs*2 bytes. A
          * trailing partial chunk (rare; short packet) is delivered as-is. The
          * block geometry is install-global, so it reads from s_ctx. */
@@ -1168,6 +1225,9 @@ static void bulk_in_cb(usb_transfer_t *xfer)
         uint64_t delivered_here = 0;   /* blocks that made it into the ring.      */
         uint64_t bytes_here     = 0;   /* IQ bytes actually delivered to the ring.*/
 
+#if defined(CONFIG_ADSBIN_MLAT_CALIBRATE_THROUGHPUT)
+        mlat_cal_update(d, now);
+#endif
         while (off + 1 < len) {                       /* need at least one pair. */
             uint32_t chunk = block_bytes;
             if (off + chunk > len) {
@@ -1175,7 +1235,11 @@ static void bulk_in_cb(usb_transfer_t *xfer)
                 chunk &= ~1u;                         /* keep whole IQ pairs.    */
                 if (chunk == 0) break;
             }
-            if (push_iq_block(d, data + off, chunk, now)) {
+            /* Advance by received IQ pairs, independently of USB callback jitter.
+             * Advance even when the demod ring is full: SDR time keeps running. */
+            const uint64_t first_pair = d->mlat_sample_index;
+            d->mlat_sample_index += chunk / 2u;
+            if (push_iq_block(d, data + off, chunk, now, first_pair)) {
                 delivered_here++;
                 bytes_here += chunk;
             } else {
@@ -1211,11 +1275,6 @@ static void bulk_in_cb(usb_transfer_t *xfer)
          * and before re-submitting the URB. This is not total callback duration. */
         const uint32_t prestats_us = sample_prestats ?
                                      (uint32_t)(adsbin_now_us() - now) : 0u;
-
-        /* Ring acquire/copy/complete duration, excluding the stats lock. */
-        uint32_t copy_us = (uint32_t)(adsbin_now_us() - copy_start_us);
-        d->perf_copy_sum_us += copy_us;
-        if (copy_us > d->perf_copy_max_us) d->perf_copy_max_us = copy_us;
 
         /* Roll the throughput + overflow counters in one short locked section.
          * total_bytes/total_blocks count what actually reached the ring (matches
@@ -1281,6 +1340,7 @@ static void bulk_in_cb(usb_transfer_t *xfer)
     }
 
     case USB_TRANSFER_STATUS_NO_DEVICE:
+        d->mlat_clock_invalid = true;
         /* Dongle yanked — let the client DEV_GONE path handle teardown; stop
          * re-arming this URB. */
         d->urbs_inflight--;
@@ -1288,6 +1348,7 @@ static void bulk_in_cb(usb_transfer_t *xfer)
         return;
 
     case USB_TRANSFER_STATUS_STALL:
+        d->mlat_clock_invalid = true;
         /* Endpoint stalled — the device is STILL PRESENT, the bulk pipe just
          * halted. Ask the housekeeping task for a LIGHT restream (clear the halt +
          * re-submit URBs in place) rather than a full close-and-re-enumerate: a
@@ -1305,11 +1366,14 @@ static void bulk_in_cb(usb_transfer_t *xfer)
         return;
 
     case USB_TRANSFER_STATUS_CANCELED:
+        d->mlat_clock_invalid = true;
         /* We cancelled it during stop()/teardown. Just retire it. */
         d->urbs_inflight--;
         return;
 
     default:
+        /* Unknown number of samples lost: fail closed for the rest of this boot. */
+        d->mlat_clock_invalid = true;
         /* Transient error (timeout/overflow/error) — re-arm and keep going. */
         break;
     }
@@ -1319,14 +1383,42 @@ static void bulk_in_cb(usb_transfer_t *xfer)
      * LIGHT restream rather than a full teardown — this is the path that, with a
      * single in-flight URB, used to silently kill the stream forever once the lone
      * re-arm failed. The restream re-submits the URB pool in place. */
-    /* Time spent in callback before the re-arm, and in the submit call itself.
-     * Only integer counters here; no logging/formatting in the hot path. */
-    int64_t submit_start_us = adsbin_now_us();
-    d->perf_pre_submit_sum_us += (uint64_t)(submit_start_us - now);
+    const bool probe_ready =
+        xfer->status == USB_TRANSFER_STATUS_COMPLETED &&
+        xfer->actual_num_bytes == xfer->num_bytes;
+
     esp_err_t err = usb_host_transfer_submit(xfer);
-    d->perf_submit_sum_us += (uint64_t)(adsbin_now_us() - submit_start_us);
-    d->perf_count++;
+    if (err == ESP_OK) {
+        /* Queue the second URB only after the first full completion (1090 slot). */
+        if (d == &s_ctx.dev[0] &&
+            probe_ready &&
+            !d->pipe_probe_attempted &&
+            !d->pipe_canceling &&
+            !d->do_restream &&
+            !d->do_recover &&
+            d->urbs_inflight == 1 &&
+            d->urb[1] != NULL) {
+
+            d->pipe_probe_attempted = true;
+
+            esp_err_t probe_err =
+                usb_host_transfer_submit(d->urb[1]);
+
+            if (probe_err == ESP_OK) {
+                d->urbs_inflight++;
+
+                ESP_LOGI("usb_pipeline",
+                         "slot=%d second URB accepted",
+                         d->index);
+            } else {
+                ESP_LOGW("usb_pipeline",
+                         "slot=%d second URB rejected: %s",
+                         d->index, esp_err_to_name(probe_err));
+            }
+        }
+    }
     if (err != ESP_OK) {
+        d->mlat_clock_invalid = true;
         lock();
         d->stats.urb_submit_failures++;
         unlock();
@@ -1374,23 +1466,17 @@ static void free_urbs(usb_rtlsdr_dev_t *d)
     }
 }
 
-/** @brief Submit every URB to start the device's continuous bulk-IN stream. */
+/** @brief Submit the initial URB to start continuous bulk-IN streaming. */
 static esp_err_t submit_urbs(usb_rtlsdr_dev_t *d)
 {
-    d->urbs_inflight = 0;
-    /* The HCD double-buffers each pipe (NUM_BUFFERS=2) and rejects a second
-     * concurrent submit while the pipe is still mid command-processing
-     * (ESP_ERR_INVALID_STATE). So we submit ONE URB to start the stream and let
-     * bulk_in_cb re-arm it on every completion to keep the bulk pipe continuously
-     * fed. One in-flight URB plus the HCD's own double-buffer is enough to
-     * saturate the bulk-IN endpoint at 4.8 MB/s.
-     *
-     * We submit ONE URB here to start the stream. Submitting MORE back-to-back at
-     * init starves the second dongle's bring-up (the HCD rejects concurrent submits
-     * with ESP_ERR_INVALID_STATE and the per-URB settle-retry then spins for up to
-     * its deadline EACH, stalling the whole init). One URB starts cleanly; the
-     * bulk_in_cb re-arm keeps it flowing. (Resilience against a transient stall is
-     * handled by recovery on the usb_task, not by a fat init-time URB pool.) */
+    if (d->urbs_inflight != 0) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    d->pipe_probe_attempted = false;
+    d->pipe_canceling = false;
+    /* Start with one URB; the completion callback attempts the second once.
+     * Back-to-back initial submissions can hit HCD command processing. */
     const uint32_t initial_submit = 1u;
     for (uint32_t i = 0; i < initial_submit; i++) {
         /* The bulk-IN pipe can still be settling immediately after the heavy
@@ -1429,6 +1515,7 @@ static esp_err_t submit_urbs(usb_rtlsdr_dev_t *d)
 /** @brief Cancel all of the device's in-flight URBs and wait for them to retire.*/
 static void cancel_urbs(usb_rtlsdr_dev_t *d)
 {
+    d->pipe_canceling = true;
     /* Halting the endpoint cancels outstanding transfers; their callbacks fire
      * with STATUS_CANCELLED and decrement urbs_inflight. Keyed off THIS device's
      * handle + endpoint so recovering device i never touches device j's pipe. */
@@ -1440,6 +1527,12 @@ static void cancel_urbs(usb_rtlsdr_dev_t *d)
     /* Pump the client event loop briefly so the cancellations complete. */
     for (int i = 0; i < 50 && d->urbs_inflight > 0; i++) {
         usb_host_client_handle_events(s_ctx.client, pdMS_TO_TICKS(10));
+    }
+
+    if (d->urbs_inflight != 0) {
+        ESP_LOGE(TAG, "URB cancellation timeout: slot=%d inflight=%u",
+                 d->index, (unsigned)d->urbs_inflight);
+        abort();
     }
 
     if (d->dev && d->bulk_ep) {
@@ -1787,6 +1880,7 @@ static void stop_streaming_locked(usb_rtlsdr_dev_t *d)
         return;
     }
     d->want_stream = false;
+    d->mlat_clock_invalid = true; /* An SDR restart breaks sample continuity. */
     d->do_restream = false;   /* a stop supersedes any pending light-restream */
     cancel_urbs(d);
     d->state = (d->dev) ? USB_RTLSDR_STATE_OPEN_IDLE
@@ -2169,6 +2263,7 @@ static void apply_device_config(usb_rtlsdr_dev_t *d)
     /* Re-program the resampler first (it resets the sample pipe), then the LO,
      * then gain, then the bias-tee GPIO. Order mirrors a fresh stream bring-up. */
     if (d_rate) {
+        d->mlat_clock_invalid = true; /* Resampler reset invalidates sample clock. */
         lock();
         esp_err_t err = rtl_set_sample_rate(d, d->sample_rate_sps);
         /* Re-assert the IF-NCO after a rate change so the low-IF down-convert is
@@ -2246,7 +2341,6 @@ static void usb_task(void *arg)
      * Per-device last-seen seq + the timestamp we last saw it advance. */
     uint32_t wd_last_seq[RTLSDR_MAX_DEVICES] = {0};
     int64_t  wd_last_progress_us[RTLSDR_MAX_DEVICES] = {0};
-    int64_t  last_perf_log_us = 0;
 
     while (s_ctx.task_run) {
 
@@ -2265,55 +2359,6 @@ static void usb_task(void *arg)
         task_do_recovery();
         task_try_open_pending();
         task_apply_config();
-
-        /* TEMP: heap leak probe. Log free heap every ~10 s so we can see whether a
-         * slow leak (which would explain the "fine for ~35 min then the stream
-         * wedges" pattern as DMA allocs start failing) is shrinking memory over
-         * time. Watch internal (DMA-capable) AND total free. Remove after diagnosis. */
-        {
-            static int64_t last_heap_log = 0;
-            int64_t hnow = adsbin_now_us();
-            if (hnow - last_heap_log > 10000000) {   /* 10 s */
-                last_heap_log = hnow;
-                ESP_LOGW(TAG, "HEAP: internal=%u (min %u) | total=%u (min %u) | largest-internal-block=%u",
-                         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                         (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
-                         (unsigned)heap_caps_get_free_size(MALLOC_CAP_DEFAULT),
-                         (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_DEFAULT),
-                         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
-            }
-        }
-
-        /* Every 10s, report precise callback timing without logging inside the
-         * completion callback. The same usb_task executes both paths, so the
-         * snapshots cannot race another callback on this task. */
-        int64_t perf_now = adsbin_now_us();
-        if (perf_now - last_perf_log_us >= 10000000) {
-            last_perf_log_us = perf_now;
-            for (int i = 0; i < (int)RTLSDR_MAX_DEVICES; i++) {
-                usb_rtlsdr_dev_t *d = &s_ctx.dev[i];
-                uint32_t n = d->perf_count;
-                if (n == 0) continue;
-                ESP_LOGW("usb_cbtime",
-                         "slot=%d n=%u GAP_avg_us=%llu GAP_max_us=%u "
-                         "RING_avg_us=%llu RING_max_us=%u "
-                         "PRESUBMIT_avg_us=%llu SUBMIT_avg_us=%llu",
-                         i, (unsigned)n,
-                         (unsigned long long)(d->perf_gap_sum_us / n),
-                         (unsigned)d->perf_gap_max_us,
-                         (unsigned long long)(d->perf_copy_sum_us / n),
-                         (unsigned)d->perf_copy_max_us,
-                         (unsigned long long)(d->perf_pre_submit_sum_us / n),
-                         (unsigned long long)(d->perf_submit_sum_us / n));
-                d->perf_gap_sum_us = 0;
-                d->perf_copy_sum_us = 0;
-                d->perf_pre_submit_sum_us = 0;
-                d->perf_submit_sum_us = 0;
-                d->perf_gap_max_us = 0;
-                d->perf_copy_max_us = 0;
-                d->perf_count = 0;
-            }
-        }
 
         /* Debounced OVERFLOW event from the hot path's drop counter. Aggregate
          * drops across all in-use devices so a burst on either dongle collapses
@@ -2341,29 +2386,31 @@ static void usb_task(void *arg)
         for (int i = 0; i < (int)RTLSDR_MAX_DEVICES; i++) {
             usb_rtlsdr_dev_t *d = &s_ctx.dev[i];
             bool streaming = (d->state == USB_RTLSDR_STATE_STREAMING) && d->want_stream;
+
+            const uint32_t progress = d->block_seq;
             if (!streaming) {
                 /* Not streaming — reset the watchdog baseline so a (re)start isn't
                  * instantly flagged as stalled. */
-                wd_last_seq[i] = d->block_seq;
+                wd_last_seq[i] = progress;
                 wd_last_progress_us[i] = now;
                 continue;
             }
-            if (d->block_seq != wd_last_seq[i]) {
+            if (progress != wd_last_seq[i]) {
                 /* Forward progress — note it and move the deadline. */
-                wd_last_seq[i] = d->block_seq;
+                wd_last_seq[i] = progress;
                 wd_last_progress_us[i] = now;
             } else if ((now - wd_last_progress_us[i]) > STREAM_STALL_TIMEOUT_US) {
                 /* No blocks delivered for 2 s while streaming => silent stall.
                  * Kick a light restream and reset the deadline so we don't spam
                  * restreams faster than they can take effect. */
-                ESP_LOGW(TAG, "stream[%d] silently stalled (no IQ for 2s) - restreaming", d->index);
+                ESP_LOGW(TAG, "stream[%d] silently stalled (no stream progress for 2s) - restreaming", d->index);
                 d->do_restream = true;
                 wd_last_progress_us[i] = now;
             }
         }
 
         /* Yield a tick so the Core-0 IDLE task runs and the task watchdog is fed.
-         * Once real IQ flows at ~4.8 MB/s, usb_host_client_handle_events() always
+         * Once real IQ flows at ~4 MB/s, usb_host_client_handle_events() always
          * has work pending and returns immediately, so without this explicit yield
          * the pump loop never blocks and IDLE0 starves (task_wdt on IDLE0). One
          * tick is negligible against the bulk cadence but guarantees forward
@@ -2542,6 +2589,11 @@ esp_err_t usb_rtlsdr_deinit(void)
     s_ctx.task_run            = false;
     for (int i = 0; i < 200 && s_ctx.task_alive; i++) {
         vTaskDelay(pdMS_TO_TICKS(10));
+    }
+
+    if (s_ctx.task_alive) {
+        ESP_LOGE(TAG, "USB housekeeping shutdown timeout");
+        return ESP_ERR_TIMEOUT;
     }
 
     /* Now quiescent: retire URBs + close each device, then delete its ring. */
