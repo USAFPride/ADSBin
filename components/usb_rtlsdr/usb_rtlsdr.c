@@ -696,6 +696,7 @@ static esp_err_t r820t_set_pll(usb_rtlsdr_dev_t *d, uint32_t lo_hz)
     err |= r820t_write(d, R820T_REG_PLL_FRAC_LO, sdm_lo);
 
     if (err != ESP_OK) return ESP_FAIL;
+    d->pll_lo_hz = lo_hz;
 
     /* Read back 3 R820T status bytes (bit-reversed by the tuner). The PLL
      * lock indicator is bit 6 of status byte 2. Warn but keep bench capture
@@ -710,6 +711,8 @@ static esp_err_t r820t_set_pll(usb_rtlsdr_dev_t *d, uint32_t lo_hz)
         b = (uint8_t)(((b & 0xf0u) >> 4) | ((b & 0x0fu) << 4));
         b = (uint8_t)(((b & 0xccu) >> 2) | ((b & 0x33u) << 2));
         b = (uint8_t)(((b & 0xaau) >> 1) | ((b & 0x55u) << 1));
+        d->pll_lock_known = true;
+        d->pll_locked = (b & 0x40u) != 0;
         ESP_LOGW(TAG, "R820T PLL %s at LO=%lu Hz (status2=0x%02x)",
                  (b & 0x40u) ? "LOCKED" : "NOT LOCKED",
                  (unsigned long)lo_hz, (unsigned)b);
@@ -1028,6 +1031,9 @@ static esp_err_t rtl_init_baseband(usb_rtlsdr_dev_t *d)
  */
 static esp_err_t configure_frequency_locked(usb_rtlsdr_dev_t *d)
 {
+    d->pll_lo_hz = 0;
+    d->pll_lock_known = false;
+    d->pll_locked = false;
     /* Apply the ppm correction: a positive ppm means the crystal runs fast, so
      * we ask the LO for a slightly higher frequency to compensate. */
     int64_t f = (int64_t)d->center_freq_hz;
@@ -1690,6 +1696,9 @@ static esp_err_t open_device(usb_rtlsdr_dev_t *d, uint8_t addr)
 /** @brief Close the device in slot @p d, releasing the interface + transfers. */
 static void close_device(usb_rtlsdr_dev_t *d)
 {
+    d->pll_lo_hz = 0;
+    d->pll_lock_known = false;
+    d->pll_locked = false;
     if (d->dev) {
         if (d->bulk_ep) {
             usb_host_interface_release(s_ctx.client, d->dev, RTLSDR_INTF_NUMBER);
@@ -2894,6 +2903,10 @@ esp_err_t usb_rtlsdr_get_status_index(int idx, usb_rtlsdr_status_t *out)
     out->streaming      = (d->state == USB_RTLSDR_STATE_STREAMING);
     out->last_error     = d->last_error;
     out->last_block_us  = d->last_block_us;
+    out->configured_freq_hz = d->dev ? d->center_freq_hz : 0;
+    out->pll_lo_hz = out->streaming ? d->pll_lo_hz : 0;
+    out->pll_lock_known = out->streaming && d->pll_lock_known;
+    out->pll_locked = out->pll_lock_known && d->pll_locked;
     unlock();
     return ESP_OK;
 }
