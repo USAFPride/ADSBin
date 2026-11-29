@@ -53,7 +53,6 @@
 #include "freertos/ringbuf.h"
 #include "freertos/semphr.h"
 #include "esp_log.h"
-#include "esp_heap_caps.h"
 #include "esp_intr_alloc.h"   /* ESP_INTR_FLAG_* for the USB host install cfg.  */
 
 #include "usb/usb_host.h"
@@ -970,7 +969,7 @@ static esp_err_t rtl_init_baseband(usb_rtlsdr_dev_t *d)
      */
     err |= rtl_demod_write(d, 0x0019u, 0x05, 1);   /* page0 reg 0x19 */
     err |= rtl_demod_write(d, 0x0006u, 0x80, 1);   /* page0 reg 0x06 */
-    err |= rtl_demod_write(d, 0x000du, 0x83, 1); 
+    err |= rtl_demod_write(d, 0x000du, 0x83, 1);   /* page0 reg 0x0d */
 
     /* RTL2832U digital initialization required for continuous IQ acquisition. */
     err |= rtl_demod_write(d, 0x0193u, 0xF0, 1);
