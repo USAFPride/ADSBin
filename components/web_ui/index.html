@@ -32,6 +32,7 @@ pre{overflow:auto;color:#91cfbb;font-size:12px;line-height:1.6}section[hidden]{d
 .aircraft-table tbody tr:last-child td{border-bottom:none}
 footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!important}
 .operational-panel{padding:20px 24px}.operational-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}.operational-heading h2{margin:0;font-size:19px}.operational-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px 18px;margin:22px 0}.metric-label{font-size:13px;color:#a9b8ce}.metric-value{font-size:25px;font-weight:750;margin-top:6px;font-variant-numeric:tabular-nums}.service-list{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:18px 10px;border-top:1px solid #34445d;border-bottom:1px solid #34445d;padding:20px 0}.service-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:8px 0;font-size:14px}.service{display:flex;flex-direction:column;align-items:center;gap:7px;text-align:center;min-width:0}.service-icon{display:inline-flex;flex-shrink:0}.service-icon svg{width:23px;height:23px;display:block}.service-name{font-size:14px;font-weight:700;color:#e7edf7}.service-text{font-size:12px;line-height:1.4;color:#c0cde0;overflow-wrap:anywhere}.service.warn .service-text,.service.bad .service-text{color:inherit}@media(max-width:600px){.service-list{display:flex;flex-wrap:wrap;justify-content:center;gap:18px 0}.service{flex:0 0 33.333%;padding:0 5px}}.service.good{color:#85e3bd}.service.warn{color:#e6be68}.service.bad{color:#ffafbc}.service.muted{color:#93a7c4}.state.warn{background:#40351e;color:#e6be68}.uptime-row{padding:18px 0 0}.uptime-row span:last-child{font-variant-numeric:tabular-nums}@media(max-width:480px){.operational-panel{padding:16px}.metric-value{font-size:23px}.service-row{font-size:13px}}
+.aircraft-heading{display:flex;align-items:center;justify-content:space-between;gap:14px;cursor:pointer;list-style:none}.aircraft-heading::-webkit-details-marker{display:none}.aircraft-heading:focus-visible{outline:2px solid #5687c3;outline-offset:5px;border-radius:4px}.aircraft-heading-label{display:flex;align-items:center;gap:14px;font-size:18px;font-weight:700}.aircraft-count{font-size:29px;font-weight:750;font-variant-numeric:tabular-nums}.aircraft-chevron{flex-shrink:0;color:#93a7c4;transform:rotate(-90deg)}.aircraft-panel[open]>.aircraft-heading .aircraft-chevron{transform:rotate(0deg)}.aircraft-panel-body{margin-top:14px}
 </style>
 </head>
 <body>
@@ -61,13 +62,16 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 </div>
 <div class="service-row uptime-row"><span>Uptime</span><span id="uptime">—</span></div>
 </div>
-<div class="panel"><h2>Tracked aircraft</h2>
+<details id="trackedAircraftPanel" class="panel aircraft-panel" open>
+<summary class="aircraft-heading"><span class="aircraft-heading-label">Tracked aircraft <strong id="trackedAircraftCount" class="aircraft-count">—</strong></span><svg class="aircraft-chevron" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+<div class="aircraft-panel-body">
 <p class="small">Live ADS-B traffic. Range and bearing require a configured antenna position. Fields not yet received are shown as —.</p>
 <p id="aircraftListState" class="small" role="status">Loading aircraft…</p>
 <div style="overflow-x:auto">
 <table class="aircraft-table"><thead><tr><th>Callsign</th><th>ICAO</th><th>Altitude ft</th><th>Speed kt</th><th>Track</th><th>V/S fpm</th><th>Range NM</th><th>Last seen</th><th>Details</th></tr></thead>
 <tbody id="aircraftList"><tr><td colspan="9" class="small">Waiting for aircraft…</td></tr></tbody></table></div>
 </div>
+</details>
 </section>
 <section id="network" hidden>
 <div class="panel"><h2>Wi-Fi configuration</h2>
@@ -410,7 +414,7 @@ $('saveAntenna').addEventListener('click',async()=>{
 });
 let aircraftRefreshing=false;
 async function refreshAircraft(){
- if(aircraftRefreshing)return;
+ if(aircraftRefreshing||!$('trackedAircraftPanel').open||$('dashboard').hidden)return;
  aircraftRefreshing=true;
  try{
   const response=await fetch('/api/aircraft',{cache:'no-store'});
@@ -463,11 +467,12 @@ async function refreshAircraft(){
       tbody.append(row);
     }
   }
-  $('aircraftListState').textContent=String(data.total||0)+' aircraft tracked'+(data.truncated?' · showing first '+planes.length:'')+'.';
+  $('aircraftListState').textContent=data.truncated?'Showing first '+planes.length+' of '+data.total+' aircraft.':'';
  }catch(e){$('aircraftListState').textContent='Aircraft list unavailable: '+e.message;}
  finally{aircraftRefreshing=false;}
 }
 
+$('trackedAircraftPanel').addEventListener('toggle',()=>{if($('trackedAircraftPanel').open&&!$('dashboard').hidden)refreshAircraft();});
 let previousMessageSample=null;
 function serviceStatus(id,tone,label){
  const el=$(id);
@@ -479,7 +484,7 @@ function dashboardUnavailable(){
  previousMessageSample=null;
  for(const id of ['receiverHealth','wifiHealth','wgHealth','beastHealth','dashboardMlat'])serviceStatus(id,'muted','Unknown');
  $('overallHealth').className='state';$('overallHealth').textContent='Status unavailable';
- for(const id of ['aircraft','messageRate','maxRange','temp','tempF','uptime'])$(id).textContent='—';
+ for(const id of ['aircraft','trackedAircraftCount','messageRate','maxRange','temp','tempF','uptime'])$(id).textContent='—';
 }
 async function refresh(){
  try{
@@ -490,7 +495,8 @@ async function refresh(){
   $('state').textContent=d.streaming?'Receiving':'Not streaming';
   $('state').className='state '+(d.streaming?'ok':'err');
   $('aircraft').textContent=fmt(d.aircraft);
-  if(!$('dashboard').hidden)refreshAircraft();
+  $('trackedAircraftCount').textContent=fmt(d.aircraft);
+  if(!$('dashboard').hidden&&$('trackedAircraftPanel').open)refreshAircraft();
   $('rate').textContent=d.sample_sps? (d.sample_sps/1000000).toFixed(3):'—';
   $('drops').textContent=fmt(d.usb_drops);
   $('dsp').textContent=fmt(d.dsp_drops);
