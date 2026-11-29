@@ -132,6 +132,10 @@ typedef struct {
     bool               streaming;
     esp_err_t          last_error;     /**< Last non-fatal error, ESP_OK if none. */
     int64_t            last_block_us;  /**< adsbin_now_us() of latest block (0=n/a).*/
+    uint32_t configured_freq_hz; /**< Requested center frequency. */
+    uint32_t pll_lo_hz;          /**< Last programmed LO, zero if unknown. */
+    bool pll_lock_known;        /**< Last tune returned a readable lock bit. */
+    bool pll_locked;            /**< Last observed lock bit, not live polling. */
 } usb_rtlsdr_status_t;
 
 /** @brief Throughput / health counters (usb_rtlsdr_get_stats). */
