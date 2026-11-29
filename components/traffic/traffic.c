@@ -640,6 +640,14 @@ esp_err_t traffic_ingest(traffic_handle_t handle, const adsb_msg_t *msg,
         handle->stats.total_position_fixes++;
     }
 
+    /* Track observed range independently of web page visits. No extra RF I/O. */
+    if (slot->target.has_relative && isfinite(slot->target.range_nm) &&
+        slot->target.range_nm >= 0.0f &&
+        (!handle->stats.peak_range_valid || slot->target.range_nm > handle->stats.peak_range_nm)) {
+        handle->stats.peak_range_nm = slot->target.range_nm;
+        handle->stats.peak_range_valid = true;
+    }
+
     // Refresh the live high-water mark now that live_count is settled.
     traffic_track_peak(handle);
 
