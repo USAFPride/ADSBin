@@ -70,10 +70,11 @@ esp_err_t web_ui_status_get(httpd_req_t *req)
 #else
     const char *mlat_timestamps_enabled = "false";
 #endif
-    char out[1200];
+    char out[1400];
     int n = snprintf(out, sizeof(out),
        "{\"uptime_s\":%llu,\"aircraft\":%u,\"sample_sps\":%lu,"
        "\"usb_present\":%s,\"streaming\":%s,"
+       "\"configured_freq_hz\":%lu,\"pll_lo_hz\":%lu,\"pll_locked\":%s,"
        "\"mlat_timestamps_enabled\":%s,"
        "\"usb_drops\":%llu,\"dsp_drops\":%llu,"
        "\"usb_stalls\":%lu,\"usb_resets\":%lu,"
@@ -91,6 +92,9 @@ esp_err_t web_ui_status_get(httpd_req_t *req)
        (unsigned long)usb.measured_sps,
        present ? "true" : "false",
        receiver.streaming ? "true" : "false",
+       (unsigned long)receiver.configured_freq_hz,
+       (unsigned long)receiver.pll_lo_hz,
+       receiver.pll_lock_known ? (receiver.pll_locked ? "true" : "false") : "null",
        mlat_timestamps_enabled,
        (unsigned long long)usb.overflow_drops,
        (unsigned long long)demod.iq_blocks_dropped,
