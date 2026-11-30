@@ -491,9 +491,9 @@ function renderMapRadar(left,top,w,h){
     img.onload=()=>{if(img.isConnected){img.dataset.state='loaded';updateMapRadarStatus();}};
     img.onerror=()=>{if(img.isConnected){img.dataset.state='failed';img.hidden=true;updateMapRadarStatus();}};
     const wrapped=((tx%limit)+limit)%limit;
-    // IEM TMS uses a south-origin row index, unlike the street layer's XYZ rows.
+    // IEM tile.py uses north-origin XYZ rows, matching the street layer.
     mapRadarNodes.set(key,img);$('mapRadarLayer').append(img);
-    img.src='https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q/'+mapZoom+'/'+wrapped+'/'+(limit-1-ty)+'.png?frame='+mapRadarFrame;
+    img.src='https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q/'+mapZoom+'/'+wrapped+'/'+ty+'.png?frame='+mapRadarFrame;
    }
    img.style.left=(tx*256-left)+'px';img.style.top=(ty*256-top)+'px';
   }
