@@ -109,7 +109,7 @@ void web_auth_headers(httpd_req_t *r) {
     httpd_resp_set_hdr(r,"X-Content-Type-Options","nosniff");
     httpd_resp_set_hdr(r,"X-Frame-Options","DENY");
     httpd_resp_set_hdr(r,"Referrer-Policy","no-referrer");
-    httpd_resp_set_hdr(r,"Content-Security-Policy","default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    httpd_resp_set_hdr(r,"Content-Security-Policy","default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: https://tile.openstreetmap.org https://mesonet.agron.iastate.edu; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
 }
 static esp_err_t forbidden(httpd_req_t *r,const char *msg) {
     httpd_resp_set_status(r,"403 Forbidden");
