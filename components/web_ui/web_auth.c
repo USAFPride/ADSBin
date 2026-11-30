@@ -184,6 +184,9 @@ static bool public_route(httpd_req_t *r,bool ap_only,bool post) {
     }
     return true;
 }
+bool web_auth_public_read(httpd_req_t *r) {
+    return r->method == HTTP_GET && public_route(r,false,false);
+}
 static cJSON *read_json(httpd_req_t *r) {
     char body[400]={0};
     if(r->content_len<2||r->content_len>=sizeof(body)) return NULL;
