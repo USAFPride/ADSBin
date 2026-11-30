@@ -105,7 +105,6 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 </div><p id="wireguardSaveNotice" class="small"></p><button id="saveWireGuard" class="primary" type="button">Save WireGuard settings</button>
 </div></div></section>
 <section id="receiver" hidden>
-<div class="panel"><h2>RF tuner (USB slot 0)</h2><p id="tunerStatus" class="small" role="status">Waiting for telemetry…</p><p class="small">PLL lock is the last hardware check during tuning, not a continuous measurement. Power down before replacing an SDR.</p></div>
 <div class="panel"><h2>Antenna location</h2>
 <p class="small">Enter the antenna's actual WGS-84 latitude and longitude and elevation above mean sea level. This position is used for aircraft range and bearing. Latitude and longitude persist in the established ADSBin configuration; elevation persists in NVS.</p>
 <div class="row">
@@ -117,11 +116,6 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 <p id="antennaNotice" class="small" role="status">Loading antenna location…</p>
 <button id="saveAntenna" class="primary" type="button">Save antenna location</button>
 </div>
-<div class="panel"><h2>SDR configuration</h2><div class="row">
-<div><label>Center frequency</label><input value="1090 MHz" disabled></div>
-<div><label>Configured sample rate</label><input value="2.000 MS/s" disabled></div>
-<div><label>USB transfer size</label><input value="32 KiB" disabled></div>
-</div><p class="small">Live engineering metrics appear under System → Advanced Diagnostics. RF settings remain on the validated baseline until runtime configuration is implemented.</p></div>
 <div class="panel"><h2>Beast forwarding</h2>
 <p class="small">Forward validated aircraft frames to a saved Beast TCP destination reachable over LAN or VPN.</p>
 <div class="row">
@@ -143,7 +137,8 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 <div class="panel"><h2>Maintenance</h2><p class="small">Firmware update, reboot, configuration import/export, and secure provisioning will be added after authentication and recovery safeguards.</p></div>
 <details class="panel aircraft-panel" id="advancedDiagnostics">
 <summary class="aircraft-heading"><span class="aircraft-heading-label">Advanced Diagnostics</span><svg class="aircraft-chevron" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
-<div class="aircraft-panel-body"><div class="grid"><div class="card"><div class="label">Sample throughput</div><div class="value" id="rate">—</div><div class="small">MS/s effective</div></div>
+<div class="aircraft-panel-body"><div class="panel"><h2>RF tuner (USB slot 0)</h2><p id="tunerStatus" class="small" role="status">Waiting for telemetry…</p><p class="small">PLL lock is the last hardware check during tuning, not a continuous measurement. Power down before replacing an SDR.</p></div>
+<div class="grid"><div class="card"><div class="label">Sample throughput</div><div class="value" id="rate">—</div><div class="small">MS/s effective</div></div>
 <div class="card"><div class="label">USB drops</div><div class="value" id="drops">—</div></div>
 <div class="card"><div class="label">DSP drops</div><div class="value" id="dsp">—</div></div></div><div class="panel"><h2>Receiver and network diagnostics</h2><pre id="raw">Loading…</pre></div></div>
 </details>
