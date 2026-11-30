@@ -82,7 +82,7 @@ esp_err_t web_ui_status_get(httpd_req_t *req)
        "\"uptime_ms\":%llu,\"accepted_messages\":%s,\"peak_range_nm\":%s,"
        "\"usb_present\":%s,\"streaming\":%s,"
        "\"configured_freq_hz\":%lu,\"pll_lo_hz\":%lu,\"pll_locked\":%s,"
-       "\"mlat_timestamps_enabled\":%s,\"mlat_supported\":%s,"
+       "\"mlat_timestamps_enabled\":%s,\"mlat_supported\":%s,\"mlat_configured\":%s,\"beast_configured\":%s,"
        "\"usb_drops\":%llu,\"dsp_drops\":%llu,"
        "\"usb_stalls\":%lu,\"usb_resets\":%lu,"
        "\"usb_bytes\":%llu,\"usb_urbs\":%llu,"
@@ -105,6 +105,8 @@ esp_err_t web_ui_status_get(httpd_req_t *req)
        (unsigned long)receiver.pll_lo_hz,
        receiver.pll_lock_known ? (receiver.pll_locked ? "true" : "false") : "null",
        mlat_timestamps_enabled, mlat_supported,
+       remote_beast_mlat_configured() ? "true" : "false",
+       remote_beast_destination_configured() ? "true" : "false",
        (unsigned long long)usb.overflow_drops,
        (unsigned long long)demod.iq_blocks_dropped,
        (unsigned long)usb.usb_stall_count,
@@ -371,6 +373,7 @@ static esp_err_t antenna_post(httpd_req_t *req)
     err=ownship_set_manual(latitude,longitude,true);
     if(err!=ESP_OK)return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"Reference save failed");
     antenna_update_reference_altitude();
+    remote_beast_reload_policy();
     httpd_resp_set_type(req,"application/json; charset=utf-8");
     return httpd_resp_sendstr(req,remote_beast_mlat_enabled() ? "{\"saved\":true,\"mlat_enabled\":true}" : "{\"saved\":true,\"mlat_enabled\":false}");
 }
@@ -398,6 +401,8 @@ static esp_err_t mlat_post(httpd_req_t *req)
     }
     bool target = cJSON_IsTrue(enabled);
     cJSON_Delete(obj);
+    if (target && !remote_beast_mlat_configured())
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Save Beast destination and antenna location/elevation first");
     esp_err_t err = remote_beast_set_mlat_enabled(target);
     if (err != ESP_OK)
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "MLAT preference save failed");

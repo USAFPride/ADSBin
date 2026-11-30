@@ -14,6 +14,7 @@
 #include "web_auth.h"
 #include "device_security.h"
 #include "wifi_station.h"
+#include "remote_beast.h"
 static const char *TAG="web_secure";
 static esp_err_t metadata(httpd_req_t *r){
     if(!web_auth_require(r)) return ESP_OK;
@@ -114,6 +115,11 @@ static esp_err_t save(httpd_req_t *r){
             cJSON_Delete(root);return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Invalid IPv4 address");
         }
     }
+    const cJSON *beast_enable=cJSON_GetObjectItemCaseSensitive(root,"beast_enabled");
+    if(cJSON_IsString(beast_enable) && !strcmp(beast_enable->valuestring,"1") && !remote_beast_destination_configured()) {
+        cJSON_Delete(root);
+        return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Save Beast destination first");
+    }
     nvs_handle_t n;
     esp_err_t err=nvs_open("web_cfg",NVS_READWRITE,&n);
     if(err==ESP_OK){
@@ -128,6 +134,7 @@ static esp_err_t save(httpd_req_t *r){
     }
     cJSON_Delete(root);
     if(err!=ESP_OK)return httpd_resp_send_err(r,HTTPD_500_INTERNAL_SERVER_ERROR,"NVS commit failed");
+    remote_beast_reload_policy();
     httpd_resp_set_type(r,"application/json");
     return httpd_resp_sendstr(r,"{\"saved\":true,\"apply\":\"reboot_required\"}");
 }

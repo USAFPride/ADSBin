@@ -16,9 +16,12 @@
 #include <errno.h>
 #include <string.h>
 #include <unistd.h>
+#include <math.h>
+#include "adsbin_config.h"
 
 /* Accessed by the HTTP and Beast sender tasks, never the RF acquisition task. */
 static bool s_mlat_enabled;
+static bool s_beast_configured, s_beast_enabled, s_mlat_configured;
 #define MLAT_NVS_KEY "mlat_enabled"
 
 bool remote_beast_mlat_supported(void)
@@ -30,14 +33,18 @@ bool remote_beast_mlat_supported(void)
 #endif
 }
 
+bool remote_beast_destination_configured(void) { return __atomic_load_n(&s_beast_configured, __ATOMIC_ACQUIRE); }
+bool remote_beast_mlat_configured(void) { return __atomic_load_n(&s_mlat_configured, __ATOMIC_ACQUIRE); }
+
 bool remote_beast_mlat_enabled(void)
 {
-    return remote_beast_mlat_supported() && __atomic_load_n(&s_mlat_enabled, __ATOMIC_ACQUIRE);
+    return remote_beast_mlat_supported() && remote_beast_mlat_configured() && __atomic_load_n(&s_mlat_enabled, __ATOMIC_ACQUIRE);
 }
 
 esp_err_t remote_beast_set_mlat_enabled(bool enabled)
 {
     if (!remote_beast_mlat_supported()) return ESP_ERR_NOT_SUPPORTED;
+    if (enabled && !remote_beast_mlat_configured()) return ESP_ERR_INVALID_STATE;
     nvs_handle_t n;
     esp_err_t err = nvs_open("web_cfg", NVS_READWRITE, &n);
     if (err != ESP_OK) return err;
@@ -52,25 +59,6 @@ esp_err_t remote_beast_set_mlat_enabled(bool enabled)
 #if defined(CONFIG_ADSBIN_REMOTE_ENABLE) || defined(CONFIG_ADSBIN_WEB_HTTP_CONFIG)
 static const char *TAG = "remote_beast";
 
-static void mlat_load_preference(void)
-{
-    bool enabled = false;
-    if (remote_beast_mlat_supported()) {
-        nvs_handle_t n;
-        uint8_t saved = 0;
-        esp_err_t err = nvs_open("web_cfg", NVS_READONLY, &n);
-        if (err == ESP_OK) {
-            err = nvs_get_u8(n, MLAT_NVS_KEY, &saved);
-            nvs_close(n);
-        }
-        /* No saved key: preserve existing build-enabled behavior. Other
-         * read errors or invalid values fail closed rather than enable MLAT. */
-        enabled = err == ESP_ERR_NVS_NOT_FOUND || (err == ESP_OK && saved == 1);
-        if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND)
-            ESP_LOGW(TAG, "MLAT preference read failed: %s", esp_err_to_name(err));
-    }
-    __atomic_store_n(&s_mlat_enabled, enabled, __ATOMIC_RELEASE);
-}
 static QueueHandle_t s_frames;
 static volatile uint32_t s_dropped;
 static volatile uint32_t s_sent, s_attempts, s_failures, s_reconnects, s_discarded;
@@ -78,32 +66,61 @@ static volatile uint32_t s_last_send_uptime_s;
 static volatile int s_last_socket_error;
 static volatile bool s_connected;
 static volatile bool s_was_connected;
-static bool bench_enabled(void) {
-    if(!device_security_ready() || !device_security_configured()) return false;
-#ifdef CONFIG_ADSBIN_REMOTE_ENABLE
-    return true;
-#else
-    /* Cache NVS lookup for one second; never touch flash for every frame. */
-    static int64_t checked_us = 0;
-    static bool cached = false;
-    int64_t now = esp_timer_get_time();
-    if (checked_us && now - checked_us < 1000000) return cached;
-    nvs_handle_t prefs;
-    char value[3] = {0};
-    size_t len = sizeof(value);
-    bool enabled = false;
-    if (nvs_open("web_cfg", NVS_READONLY, &prefs) == ESP_OK) {
-        enabled = nvs_get_str(prefs, "beast_enabled", value, &len) == ESP_OK && value[0] == '1';
-        nvs_close(prefs);
-    }
-    cached = enabled;
-    checked_us = now;
-    return enabled;
+static bool read_destination(nvs_handle_t n, char host[48], uint16_t *port)
+{
+    char p[8]={0};
+    size_t host_len=48, port_len=sizeof(p);
+    struct in_addr addr;
+    if (nvs_get_str(n,"beast_host",host,&host_len)!=ESP_OK ||
+        nvs_get_str(n,"beast_port",p,&port_len)!=ESP_OK ||
+        inet_pton(AF_INET,host,&addr)!=1) return false;
+    char *end=NULL;
+    long value=strtol(p,&end,10);
+    if (!p[0] || strspn(p,"0123456789")!=strlen(p) || !end || *end || value<1 || value>65535) return false;
+    uint32_t ip=ntohl(addr.s_addr);
+    if (!ip || ip==UINT32_MAX || (ip>>28)>=14 || (ip>>24)==127) return false;
+#ifndef CONFIG_ADSBIN_REMOTE_ENABLE
+    if (!(ip>>24==10 || ip>>20==0xAC1 || ip>>16==0xC0A8)) return false;
 #endif
+    *port=(uint16_t)value;
+    return true;
+}
+
+/* Boot and successful authenticated configuration commits only. No flash reads
+ * in the per-frame encoder. Missing preference means auto-start when ready. */
+void remote_beast_reload_policy(void)
+{
+    bool destination=false, beast_preference=false, mlat_preference=false, antenna=false;
+    nvs_handle_t n;
+    if (nvs_open("web_cfg",NVS_READONLY,&n)==ESP_OK) {
+        char host[48]={0}, value[3]={0}; uint16_t port=0;
+        destination=read_destination(n,host,&port);
+        size_t len=sizeof(value);
+        esp_err_t err=nvs_get_str(n,"beast_enabled",value,&len);
+        beast_preference=err==ESP_ERR_NVS_NOT_FOUND || (err==ESP_OK && !strcmp(value,"1"));
+        uint8_t saved=0;
+        err=nvs_get_u8(n,MLAT_NVS_KEY,&saved);
+        mlat_preference=err==ESP_ERR_NVS_NOT_FOUND || (err==ESP_OK && saved==1);
+        float elevation=NAN; size_t size=sizeof(elevation);
+        double lat=0,lon=0;
+        antenna=nvs_get_blob(n,"ant_msl_m",&elevation,&size)==ESP_OK &&
+            size==sizeof(elevation) && isfinite(elevation) && elevation>=-500 && elevation<=10000 &&
+            config_get_ref_position(&lat,&lon) && isfinite(lat) && isfinite(lon) &&
+            fabs(lat)<=90 && fabs(lon)<=180;
+        nvs_close(n);
+    }
+    __atomic_store_n(&s_beast_configured,destination,__ATOMIC_RELEASE);
+    __atomic_store_n(&s_beast_enabled,destination && beast_preference,__ATOMIC_RELEASE);
+    __atomic_store_n(&s_mlat_configured,destination && antenna,__ATOMIC_RELEASE);
+    __atomic_store_n(&s_mlat_enabled,remote_beast_mlat_supported() && destination && antenna && mlat_preference,__ATOMIC_RELEASE);
+}
+
+static bool bench_enabled(void)
+{
+    return device_security_ready() && device_security_configured() &&
+        __atomic_load_n(&s_beast_enabled,__ATOMIC_ACQUIRE);
 }
 #ifndef CONFIG_ADSBIN_REMOTE_ENABLE
-#define CONFIG_ADSBIN_REMOTE_HOST "192.168.107.20"
-#define CONFIG_ADSBIN_REMOTE_PORT 30004
 #define CONFIG_ADSBIN_REMOTE_QUEUE 256
 #endif
 /* Beast payload: escape every 0x1a; type '2' for 56-bit and '3' for 112-bit frames.
@@ -165,32 +182,15 @@ static void sender(void *arg)
             continue;
         }
 #endif
-        /* Read validated, non-secret destination overrides once per connection.
-         * Existing Kconfig defaults remain in effect if nothing was saved.
-         * A reboot or reconnect applies a newly saved destination. */
-        char beast_host[48] = CONFIG_ADSBIN_REMOTE_HOST;
-        uint16_t beast_port = CONFIG_ADSBIN_REMOTE_PORT;
+        char beast_host[48]={0};
+        uint16_t beast_port=0;
         nvs_handle_t prefs;
-        if (nvs_open("web_cfg", NVS_READONLY, &prefs) == ESP_OK) {
-            char saved_host[48] = {0};
-            size_t host_len = sizeof(saved_host);
-            if (nvs_get_str(prefs, "beast_host", saved_host, &host_len) == ESP_OK &&
-                saved_host[0] != '\0') {
-                struct in_addr probe;
-                if (inet_pton(AF_INET, saved_host, &probe) == 1) {
-                    memcpy(beast_host, saved_host, sizeof(beast_host));
-                }
-            }
-            char saved_port[8] = {0};
-            size_t port_len = sizeof(saved_port);
-            if (nvs_get_str(prefs, "beast_port", saved_port, &port_len) == ESP_OK) {
-                char *end = NULL;
-                long port = strtol(saved_port, &end, 10);
-                if (end && *end == '\0' && port >= 1 && port <= 65535)
-                    beast_port = (uint16_t)port;
-            }
+        bool destination_ok=false;
+        if (nvs_open("web_cfg",NVS_READONLY,&prefs)==ESP_OK) {
+            destination_ok=read_destination(prefs,beast_host,&beast_port);
             nvs_close(prefs);
         }
+        if (!destination_ok) { vTaskDelay(pdMS_TO_TICKS(2000)); continue; }
         struct sockaddr_in target = { .sin_family = AF_INET,
             .sin_port = htons(beast_port) };
         if (inet_pton(AF_INET, beast_host, &target.sin_addr) != 1) {
@@ -292,7 +292,7 @@ static void sender(void *arg)
 esp_err_t remote_beast_start(void)
 {
     if (s_frames) return ESP_OK;
-    mlat_load_preference();
+    remote_beast_reload_policy();
     s_frames = xQueueCreate(CONFIG_ADSBIN_REMOTE_QUEUE, sizeof(modes_frame_t));
     if (!s_frames) return ESP_ERR_NO_MEM;
     if (xTaskCreatePinnedToCore(sender, "beast_tcp", 4096, NULL, 4, NULL, 1) != pdPASS)
@@ -311,6 +311,7 @@ void remote_beast_offer(const modes_frame_t *f)
     if (xQueueSend(s_frames, f, 0) != pdTRUE) __atomic_fetch_add(&s_dropped, 1, __ATOMIC_RELAXED);
 }
 #else
+void remote_beast_reload_policy(void) { }
 esp_err_t remote_beast_start(void) { return ESP_ERR_NOT_SUPPORTED; }
 void remote_beast_offer(const modes_frame_t *f) { (void)f; }
 #endif
