@@ -20,3 +20,16 @@ Validation:
 4. Switch Dashboard/Map/Receiver; confirm aircraft updates stop on unrelated tabs. In browser developer tools Network, verify only one `/api/aircraft` request per polling cycle when visible, and no tile requests while logged out, before opening Map, or while street tiles are disabled. Log out; map state resets and street tiles default to enabled next session.
 5. Compare 2 MS/s acquisition, USB/DSP drop counters and Beast forwarding before and after 15 minutes with Map open. Check the test PiAware MLAT report; no need to change production feeder or toggle MLAT during map validation.
 6. Reboot normally and confirm saved Beast/MLAT preferences and map functionality remain intact.
+
+## NEXRAD overlay and altitude bands
+
+The map adds a separate browser-side radar image layer between street tiles and aircraft icons, enabled by default at 50% opacity with an independent Hide/Show radar control. IEM current CONUS base reflectivity (`nexrad-n0q`) uses a five-minute-cache TMS endpoint documented at https://mesonet.agron.iastate.edu/ogc/ . Use north-origin XYZ rows directly, matching the street layer. Do not invert the Y coordinate: the IEM tile.py endpoint uses XYZ indexing despite its TMS name. Visible tiles are reused until a five-minute refresh bucket changes; no prefetch, no animation, no ESP HTTP requests, no API key. The displayed UTC time is the request bucket, not a verified observation time. Image errors are shown explicitly; transparent imagery is not proof of clear weather. Not for navigation. Browser IP and requested tile region are disclosed to IEM. Radar resets enabled on login; no new radar requests while logged out or outside Map. CSP adds only the radar host to img-src.
+
+Altitude bands (reported feet, not AGL): below 5,000; 5,000–9,999; 10,000–14,999; 15,000–19,999; 20,000–24,999; 25,000–29,999; 30,000–34,999; 35,000–39,999; 40,000 and above. Unknown remains gray. Boundary values enter the higher band.
+
+### Additional bench tests
+- Open Map; radar and street layers default on. Compare identifiable precipitation with IEM current mosaic; confirm north/south alignment at several zoom levels and during pan. Aircraft remain above both layers.
+- Verify one radar request per visible tile per five-minute bucket, no repeated radar requests during three-second aircraft polling, and no new radar requests when hidden or logged out. Pan and zoom request only visible tiles. Toggle radar and street layers independently.
+- Confirm a new request bucket after five minutes and that failed tiles are labeled unavailable rather than interpreted as clear weather. Test Internet loss and recovery; aircraft positions must still update. Check mobile layout.
+- Verify all nine legend colors at exact 5,000-ft boundaries and unknown altitude. Check aircraft selection/range behavior unchanged.
+- Compare USB/DSP drops, 2 MS/s throughput, Beast forwarding and MLAT before/after; do not interrupt ongoing monitoring until ready to flash the separate test branch.
