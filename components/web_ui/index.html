@@ -33,6 +33,8 @@ pre{overflow:auto;color:#91cfbb;font-size:12px;line-height:1.6}section[hidden]{d
 footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!important}
 .operational-panel{padding:20px 24px}.operational-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}.operational-heading h2{margin:0;font-size:19px}.operational-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px 18px;margin:22px 0}.metric-label{font-size:13px;color:#a9b8ce}.metric-value{font-size:25px;font-weight:750;margin-top:6px;font-variant-numeric:tabular-nums}.service-list{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:18px 10px;border-top:1px solid #34445d;border-bottom:1px solid #34445d;padding:20px 0}.service-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:8px 0;font-size:14px}.service{display:flex;flex-direction:column;align-items:center;gap:7px;text-align:center;min-width:0}.service-icon{display:inline-flex;flex-shrink:0}.service-icon svg{width:23px;height:23px;display:block}.service-name{font-size:14px;font-weight:700;color:#e7edf7}.service-text{font-size:12px;line-height:1.4;color:#c0cde0;overflow-wrap:anywhere}.service.warn .service-text,.service.bad .service-text{color:inherit}@media(max-width:600px){.service-list{display:flex;flex-wrap:wrap;justify-content:center;gap:18px 0}.service{flex:0 0 33.333%;padding:0 5px}}.service.good{color:#85e3bd}.service.warn{color:#e6be68}.service.bad{color:#ffafbc}.service.muted{color:#93a7c4}.state.warn{background:#40351e;color:#e6be68}.uptime-row{padding:18px 0 0}.uptime-row span:last-child{font-variant-numeric:tabular-nums}@media(max-width:480px){.operational-panel{padding:16px}.metric-value{font-size:23px}.service-row{font-size:13px}}
 .aircraft-heading{display:flex;align-items:center;justify-content:space-between;gap:14px;cursor:pointer;list-style:none}.aircraft-heading::-webkit-details-marker{display:none}.aircraft-heading:focus-visible{outline:2px solid #5687c3;outline-offset:5px;border-radius:4px}.aircraft-heading-label{display:flex;align-items:center;gap:14px;font-size:18px;font-weight:700}.aircraft-count{font-size:29px;font-weight:750;font-variant-numeric:tabular-nums}.aircraft-chevron{flex-shrink:0;color:#93a7c4;transform:rotate(-90deg)}.aircraft-panel[open]>.aircraft-heading .aircraft-chevron{transform:rotate(0deg)}.aircraft-panel-body{margin-top:14px}
+
+.map-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}.map-toolbar button{background:#1c3452;color:#e7edf7;border:1px solid #49729e;border-radius:7px;padding:9px 12px;cursor:pointer}.map-toolbar button:disabled{opacity:.45;cursor:default}.map-viewport{position:relative;height:clamp(320px,65vh,690px);overflow:hidden;background-color:#0c1726;background-image:linear-gradient(#223146 1px,transparent 1px),linear-gradient(90deg,#223146 1px,transparent 1px);background-size:64px 64px;border:1px solid #34445d;border-radius:10px;touch-action:none;cursor:grab}.map-viewport.dragging{cursor:grabbing}.map-layer{position:absolute;inset:0;pointer-events:none}.map-tile{position:absolute;width:256px;height:256px;max-width:none;opacity:.72;filter:brightness(.78) saturate(.65);user-select:none}.map-marker{position:absolute;transform:translate(-50%,-50%);width:30px;height:30px;pointer-events:auto;border:0;background:none;padding:0;cursor:pointer;color:inherit}.map-marker svg{width:30px;height:30px;filter:drop-shadow(0 1px 2px #000);display:block}.map-marker:focus-visible{outline:2px solid white;border-radius:5px}.map-receiver{position:absolute;transform:translate(-50%,-50%);width:13px;height:13px;border:2px solid #fff;border-radius:50%;background:#3187df;box-shadow:0 0 0 3px #3187df66;pointer-events:none}.map-attribution{position:absolute;right:0;bottom:0;background:#101b2bea;padding:4px 7px;color:#d6e1ef;font-size:11px;z-index:2}.map-attribution a{color:#c9e3ff}.map-legend{display:flex;flex-wrap:wrap;gap:9px 16px;margin-top:12px;font-size:12px;color:#b8c9e1}.map-legend span{display:inline-flex;align-items:center;gap:6px}.map-legend i{width:10px;height:10px;border-radius:50%;display:inline-block}.map-selection{min-height:1.3em;margin-top:10px}.map-north{position:absolute;left:10px;top:10px;color:#fff;background:#101b2bd9;padding:4px 8px;border-radius:5px;font-size:12px;pointer-events:none}
 </style>
 </head>
 <body>
@@ -42,7 +44,7 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 <h2 id="authTitle">ADSBin login</h2><p id="authHelp" class="small"></p><form id="authForm"><label for="authPass">Device password</label><input id="authPass" type="password" required autocomplete="current-password"><div id="authConfirmRow" hidden style="margin-top:14px"><label for="authConfirm">Confirm device password</label><input id="authConfirm" type="password" autocomplete="new-password"></div><p class="small" id="authMessage" role="status"></p><button class="primary" id="authSubmit">Login</button></form></div>
 <div id="app" hidden>
 <nav aria-label="Sections">
-<button class="active" data-tab="dashboard">Dashboard</button><button data-tab="network">Network</button><button data-tab="vpn">VPN</button><button data-tab="receiver">Receiver</button><button data-tab="security">Security</button><button data-tab="system">System</button><button id="logout" type="button">Logout</button>
+<button class="active" data-tab="dashboard">Dashboard</button><button data-tab="map">Map</button><button data-tab="network">Network</button><button data-tab="vpn">VPN</button><button data-tab="receiver">Receiver</button><button data-tab="security">Security</button><button data-tab="system">System</button><button id="logout" type="button">Logout</button>
 </nav>
 <section id="dashboard">
 <div class="panel operational-panel">
@@ -73,6 +75,13 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 </div>
 </details>
 </section>
+<section id="map" hidden>
+<div class="panel"><h2>Live aircraft map</h2>
+<div class="map-toolbar"><button id="mapZoomIn" type="button" aria-label="Zoom in">+</button><button id="mapZoomOut" type="button" aria-label="Zoom out">−</button><button id="mapCenter" type="button">Center receiver</button><button id="mapTilesToggle" type="button" aria-pressed="false">Show street map</button></div>
+<div id="mapViewport" class="map-viewport" aria-label="Live aircraft positions"><div id="mapTileLayer" class="map-layer" aria-hidden="true"></div><div id="mapMarkers" class="map-layer"></div><div class="map-north">↑ N</div><div id="mapAttribution" class="map-attribution" hidden>© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a> · <a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener noreferrer">Report issue</a></div></div>
+<div class="map-legend"><span><i style="background:#5edb9c"></i>Below 5,000 ft</span><span><i style="background:#ffe16c"></i>5–15k ft</span><span><i style="background:#ffad5c"></i>15–30k ft</span><span><i style="background:#bfa0ff"></i>30k+ ft</span><span><i style="background:#aeb8ca"></i>Unknown altitude</span><span><i style="background:#3187df"></i>Receiver</span></div>
+<p id="mapStatus" class="small" role="status">Waiting for aircraft positions…</p><p id="mapSelection" class="small map-selection">Select an aircraft to see its callsign and altitude.</p><p class="small">Aircraft with valid positions only; arrows use reported ground track when available. No flight history. Optional street tiles load directly in your browser from OpenStreetMap and reveal the viewed region and browser origin to that service.</p>
+</div></section>
 <section id="network" hidden>
 <div class="panel"><h2>Wi-Fi configuration</h2>
 <div class="panel"><h2>Choose a Wi-Fi network</h2>
@@ -151,6 +160,7 @@ const $=id=>document.getElementById(id);
 let authenticated=false, setupMode=false, polling=null;
 function showAuth(configured,msg='') {
  authenticated=false;
+ mapPlanes=[];mapOrigin=null;mapCentered=false;mapSelected=null;mapTilesEnabled=false;mapTileFailed=false;mapDrag=null;clearMapTiles();$('mapTilesToggle').textContent='Show street map';$('mapTilesToggle').setAttribute('aria-pressed','false');$('mapMarkers').replaceChildren();$('mapSelection').textContent='Select an aircraft to see its callsign and altitude.';
  if(polling){clearInterval(polling);polling=null;}
  setupMode=!configured;
  $('app').hidden=true;$('authGate').hidden=false;
@@ -211,6 +221,7 @@ $('changeForm').addEventListener('submit',async e=>{
 document.querySelectorAll('nav button[data-tab]').forEach(button=>button.addEventListener('click',()=>{
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b===button));
   document.querySelectorAll('#app section').forEach(s=>s.hidden=s.id!==button.dataset.tab);
+  if(button.dataset.tab==='map'){renderAircraftMap();refreshMapOrigin().then(()=>refreshAircraft());}
 }));
 function fmt(v){return v===null||v===undefined?'—':String(v)}
 let beastEnabled=false;
@@ -413,12 +424,130 @@ $('saveAntenna').addEventListener('click',async()=>{
    body:JSON.stringify({latitude:lat,longitude:lon,elevation_m:meters,mlat_enabled:false})});
   if(!r.ok)throw Error('HTTP '+r.status+' '+(await r.text()).slice(0,120));
   $('antennaNotice').textContent='Antenna location saved. Aircraft range and bearing will update as positions arrive.';
+  mapOrigin={latitude:lat,longitude:lon};mapCentered=false;
  }catch(e){$('antennaNotice').textContent='Save failed: '+e.message;}
  finally{$('saveAntenna').disabled=false;}
 });
 let aircraftRefreshing=false;
+function aircraftViewVisible(){return authenticated&&(!$('map').hidden||(!$('dashboard').hidden&&$('trackedAircraftPanel').open));}
+// Browser-only Web Mercator map. No positions or tracks are stored on the ESP.
+let mapPlanes=[],mapOrigin=null,mapCentered=false,mapSelected=null,mapZoom=8,mapLat=0,mapLon=0,mapTilesEnabled=false,mapOriginLoading=false;
+let mapTotal=0,mapTruncated=false,mapDrag=null,mapTileFailed=false;
+const mapTileNodes=new Map();
+const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
+function mapPositionValid(p){return p&&Number.isFinite(p.latitude)&&Number.isFinite(p.longitude)&&Math.abs(p.latitude)<=90&&Math.abs(p.longitude)<=180;}
+function mapProject(lat,lon,z){
+ const size=256*2**z,phi=clamp(lat,-85.05112878,85.05112878)*Math.PI/180;
+ return {x:(lon+180)/360*size,y:(1-Math.asinh(Math.tan(phi))/Math.PI)/2*size};
+}
+function mapUnproject(x,y,z){
+ const size=256*2**z;
+ return {latitude:Math.atan(Math.sinh(Math.PI*(1-2*clamp(y,0,size)/size)))*180/Math.PI,longitude:((x/size*360)%360+360)%360-180};
+}
+function mapSetCenter(p){mapLat=p.latitude;mapLon=p.longitude;mapCentered=true;}
+function clearMapTiles(){
+ for(const tile of mapTileNodes.values())tile.remove();
+ mapTileNodes.clear();
+ $('mapAttribution').hidden=true;
+}
+function renderMapTiles(left,top,w,h){
+ if(!mapTilesEnabled){clearMapTiles();return;}
+ const limit=2**mapZoom,needed=new Set();
+ for(let ty=Math.floor(top/256);ty<=Math.floor((top+h-1)/256);ty++){
+  if(ty<0||ty>=limit)continue;
+  for(let tx=Math.floor(left/256);tx<=Math.floor((left+w-1)/256);tx++){
+   const key=mapZoom+'/'+tx+'/'+ty;needed.add(key);
+   let img=mapTileNodes.get(key);
+   if(!img&&mapDrag)continue;
+   if(!img){
+    img=document.createElement('img');img.className='map-tile';img.alt='';img.draggable=false;
+    // Per-image origin referrer, only after explicit opt-in. Browser caching is respected.
+    img.referrerPolicy='origin';img.onerror=()=>{mapTileFailed=true;img.hidden=true;};
+    const wrapped=((tx%limit)+limit)%limit;
+    img.src='https://tile.openstreetmap.org/'+mapZoom+'/'+wrapped+'/'+ty+'.png';
+    mapTileNodes.set(key,img);$('mapTileLayer').append(img);
+   }
+   img.style.left=(tx*256-left)+'px';img.style.top=(ty*256-top)+'px';
+  }
+ }
+ for(const [key,img] of mapTileNodes)if(!mapDrag&&!needed.has(key)){img.remove();mapTileNodes.delete(key);}
+ $('mapAttribution').hidden=false;
+}
+function mapAltitudeColor(alt){return !Number.isFinite(alt)?'#aeb8ca':alt<5000?'#5edb9c':alt<15000?'#ffe16c':alt<30000?'#ffad5c':'#bfa0ff';}
+function mapAircraftLabel(p){return (p.callsign||'').trim()||p.icao||'Aircraft';}
+function mapAircraftDescription(p){return mapAircraftLabel(p)+' · '+(Number.isFinite(p.altitude_ft)?p.altitude_ft.toLocaleString()+' ft':'Altitude unknown')+(Number.isFinite(p.speed_kt)?' · '+p.speed_kt+' kt':'');}
+function renderAircraftMap(){
+ if($('map').hidden||!authenticated)return;
+ const view=$('mapViewport'),w=view.clientWidth,h=view.clientHeight;
+ if(!w||!h)return;
+ if(!mapCentered){const p=mapOrigin||mapPlanes[0];if(p)mapSetCenter(p);else return;}
+ const size=256*2**mapZoom,c=mapProject(mapLat,mapLon,mapZoom),left=c.x-w/2,top=c.y-h/2;
+ renderMapTiles(left,top,w,h);
+ const layer=$('mapMarkers');layer.replaceChildren();
+ const pixel=p=>{const q=mapProject(p.latitude,p.longitude,mapZoom);return {x:((q.x-c.x+size/2)%size+size)%size-size/2+w/2,y:q.y-top};};
+ const inside=q=>q.x>=-20&&q.x<=w+20&&q.y>=-20&&q.y<=h+20;
+ if(mapPositionValid(mapOrigin)){
+  const q=pixel(mapOrigin);
+  if(inside(q)){const dot=document.createElement('span');dot.className='map-receiver';dot.style.left=q.x+'px';dot.style.top=q.y+'px';dot.title='Receiver';layer.append(dot);}
+ }
+ let shown=0;
+ for(const p of mapPlanes){
+  const q=pixel(p);if(!inside(q))continue;shown++;
+  const marker=document.createElement('button');marker.type='button';marker.className='map-marker';marker.style.left=q.x+'px';marker.style.top=q.y+'px';marker.title=mapAircraftDescription(p);marker.setAttribute('aria-label',marker.title);
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 32 32');
+  const shape=document.createElementNS(svg.namespaceURI,Number.isFinite(p.track_deg)?'path':'circle');
+  if(Number.isFinite(p.track_deg)){shape.setAttribute('d','M16 2 19 12 30 19 30 22 19 18 19 26 23 29 23 31 16 28 9 31 9 29 13 26 13 18 2 22 2 19 13 12Z');shape.setAttribute('transform','rotate('+p.track_deg+' 16 16)');}
+  else{shape.setAttribute('cx','16');shape.setAttribute('cy','16');shape.setAttribute('r','5');}
+  shape.setAttribute('fill',mapAltitudeColor(p.altitude_ft));shape.setAttribute('stroke','#17202a');shape.setAttribute('stroke-width','1');svg.append(shape);marker.append(svg);
+  marker.addEventListener('click',()=>{mapSelected=p.icao;$('mapSelection').textContent=mapAircraftDescription(p);});
+  layer.append(marker);
+ }
+ const selected=mapPlanes.find(p=>p.icao===mapSelected);
+ if(selected)$('mapSelection').textContent=mapAircraftDescription(selected);
+ else if(mapSelected){mapSelected=null;$('mapSelection').textContent='Selected aircraft no longer has a valid position.';}
+ $('mapStatus').textContent=shown+' visible · '+mapPlanes.length+' with positions · '+mapTotal+' tracked'+(mapTruncated?' (API snapshot limited)':'')+(mapTileFailed&&mapTilesEnabled?' · Some street tiles unavailable':'');
+ $('mapCenter').disabled=!mapOrigin;
+ $('mapZoomIn').disabled=mapZoom>=12;$('mapZoomOut').disabled=mapZoom<=4;
+}
+function updateAircraftMap(planes,data){
+ mapPlanes=planes.filter(mapPositionValid);mapTotal=Number.isFinite(data.total)?data.total:planes.length;mapTruncated=data.truncated===true;
+ if(!mapCentered&&!mapOrigin&&!mapPlanes.length){$('mapStatus').textContent='No aircraft with valid positions. Configure the receiver location or wait for a position report.';return;}
+ renderAircraftMap();
+}
+async function refreshMapOrigin(){
+ if(mapOriginLoading)return;mapOriginLoading=true;
+ try{
+  const r=await fetch('/api/antenna',{cache:'no-store'});if(r.status===401){showAuth(true,'Session expired. Log in again.');return;}if(!r.ok)throw Error('HTTP '+r.status);
+  const p=await r.json();if(!authenticated)return;
+  mapOrigin=p.position_valid&&mapPositionValid(p)?{latitude:p.latitude,longitude:p.longitude}:null;
+  if(mapOrigin&&!mapCentered)mapSetCenter(mapOrigin);
+ }catch(e){mapOrigin=null;}
+ finally{mapOriginLoading=false;renderAircraftMap();}
+}
+function mapZoomBy(delta){mapZoom=clamp(mapZoom+delta,4,12);renderAircraftMap();}
+$('mapZoomIn').addEventListener('click',()=>mapZoomBy(1));$('mapZoomOut').addEventListener('click',()=>mapZoomBy(-1));
+$('mapCenter').addEventListener('click',()=>{if(mapOrigin){mapSetCenter(mapOrigin);mapZoom=8;renderAircraftMap();}});
+$('mapTilesToggle').addEventListener('click',()=>{
+ mapTilesEnabled=!mapTilesEnabled;mapTileFailed=false;
+ $('mapTilesToggle').textContent=mapTilesEnabled?'Hide street map':'Show street map';$('mapTilesToggle').setAttribute('aria-pressed',String(mapTilesEnabled));renderAircraftMap();
+});
+const mapViewport=$('mapViewport');
+mapViewport.addEventListener('pointerdown',e=>{
+ if(!mapCentered||e.button!==0||e.target.closest('button,a'))return;
+ const c=mapProject(mapLat,mapLon,mapZoom);mapDrag={id:e.pointerId,x:e.clientX,y:e.clientY,c};mapViewport.setPointerCapture(e.pointerId);mapViewport.classList.add('dragging');
+});
+mapViewport.addEventListener('pointermove',e=>{
+ if(!mapDrag||e.pointerId!==mapDrag.id)return;
+ const p=mapUnproject(mapDrag.c.x-(e.clientX-mapDrag.x),mapDrag.c.y-(e.clientY-mapDrag.y),mapZoom);mapSetCenter(p);
+ // Move existing tiles and markers; requests only after the gesture ends.
+ renderAircraftMap();
+});
+function endMapDrag(e){if(mapDrag&&mapDrag.id===e.pointerId){mapDrag=null;mapViewport.classList.remove('dragging');renderAircraftMap();}}
+mapViewport.addEventListener('pointerup',endMapDrag);mapViewport.addEventListener('pointercancel',endMapDrag);
+mapViewport.addEventListener('wheel',e=>{if(!mapCentered)return;e.preventDefault();mapZoomBy(e.deltaY<0?1:-1);},{passive:false});
+window.addEventListener('resize',()=>{if(!$('map').hidden)renderAircraftMap();});
 async function refreshAircraft(){
- if(aircraftRefreshing||!$('trackedAircraftPanel').open||$('dashboard').hidden)return;
+ if(aircraftRefreshing||!aircraftViewVisible())return;
  aircraftRefreshing=true;
  try{
   const response=await fetch('/api/aircraft',{cache:'no-store'});
@@ -427,6 +556,7 @@ async function refreshAircraft(){
   const data=await response.json();
   const planes=Array.isArray(data.aircraft)?data.aircraft:[];
   planes.sort((a,b)=>(a.callsign||'').localeCompare(b.callsign||'')||a.icao.localeCompare(b.icao));
+  if(!$('map').hidden){updateAircraftMap(planes,data);return;}
   const tbody=$('aircraftList');
   tbody.replaceChildren();
   if(!planes.length){
@@ -454,7 +584,7 @@ async function refreshAircraft(){
     }
   }
   $('aircraftListState').textContent=data.truncated?'Showing first '+planes.length+' of '+data.total+' aircraft.':'';
- }catch(e){$('aircraftListState').textContent='Aircraft list unavailable: '+e.message;}
+ }catch(e){$('aircraftListState').textContent='Aircraft list unavailable: '+e.message;if(!$('map').hidden){mapPlanes=[];renderAircraftMap();$('mapStatus').textContent='Aircraft positions unavailable: '+e.message;}}
  finally{aircraftRefreshing=false;}
 }
 
@@ -467,6 +597,7 @@ function serviceStatus(id,tone,label){
  el.querySelector('.service-text').textContent=label;
 }
 function dashboardUnavailable(){
+ if(!$('map').hidden){mapPlanes=[];renderAircraftMap();$('mapStatus').textContent='Receiver status unavailable.';}
  previousMessageSample=null;
  for(const id of ['receiverHealth','wifiHealth','wgHealth','beastHealth','dashboardMlat'])serviceStatus(id,'muted','Unknown');
  $('overallHealth').className='state';$('overallHealth').textContent='Status unavailable';
@@ -482,7 +613,7 @@ async function refresh(){
   $('state').className='state '+(d.streaming?'ok':'err');
   $('aircraft').textContent=fmt(d.aircraft);
   $('trackedAircraftCount').textContent=fmt(d.aircraft);
-  if(!$('dashboard').hidden&&$('trackedAircraftPanel').open)refreshAircraft();
+  if(aircraftViewVisible())refreshAircraft();
   $('rate').textContent=d.sample_sps? (d.sample_sps/1000000).toFixed(3):'—';
   $('drops').textContent=fmt(d.usb_drops);
   $('dsp').textContent=fmt(d.dsp_drops);
