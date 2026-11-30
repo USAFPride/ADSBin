@@ -543,8 +543,7 @@ function renderMapRangeRings(w,h,pixel,worldSize){
  svg.setAttribute('viewBox','0 0 '+w+' '+h);
  const ns='http://www.w3.org/2000/svg',center=pixel(mapOrigin);
  const labels=[];
- for(const diameter of [100,150,200]){
-  const radius=diameter/2;
+ for(const radius of [50,100,150,200]){
   const project=bearing=>{
    const p=pixel(mapRangeDestination(mapOrigin,radius,bearing));
    p.x+=Math.round((center.x-p.x)/worldSize)*worldSize;
@@ -556,7 +555,7 @@ function renderMapRangeRings(w,h,pixel,worldSize){
   svg.append(path);
   // Prefer the north point, then choose a visible alternative if clipped.
   const pos=[0,45,315,90,270,135,225,180].map(project).find(p=>p.x>=35&&p.x<=w-35&&p.y>=18&&p.y<=h-5&&!labels.some(q=>Math.hypot(q.x-p.x,q.y-p.y)<20));
-  if(pos){labels.push(pos);const label=document.createElementNS(ns,'text');label.setAttribute('class','map-range-label');label.setAttribute('x',pos.x);label.setAttribute('y',pos.y-4);label.textContent=diameter+' NM';svg.append(label);}
+  if(pos){labels.push(pos);const label=document.createElementNS(ns,'text');label.setAttribute('class','map-range-label');label.setAttribute('x',pos.x);label.setAttribute('y',pos.y-4);label.textContent=radius+' NM';svg.append(label);}
  }
 }
 function renderAircraftMap(){
