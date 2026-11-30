@@ -76,7 +76,7 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 </section>
 <section id="map" hidden>
 <div class="panel"><h2>Live aircraft map</h2>
-<div class="map-toolbar"><button id="mapZoomIn" type="button" aria-label="Zoom in">+</button><button id="mapZoomOut" type="button" aria-label="Zoom out">−</button><button id="mapCenter" type="button">Center receiver</button><button id="mapTilesToggle" type="button" title="Optional street tiles load directly from OpenStreetMap and disclose the viewed region and browser origin." aria-pressed="false">Show street map</button></div>
+<div class="map-toolbar"><button id="mapZoomIn" type="button" aria-label="Zoom in">+</button><button id="mapZoomOut" type="button" aria-label="Zoom out">−</button><button id="mapCenter" type="button">Center receiver</button><button id="mapTilesToggle" type="button" title="Street tiles load directly from OpenStreetMap and disclose the viewed region and browser origin. Select to disable." aria-pressed="true">Hide street map</button></div>
 <div id="mapViewport" class="map-viewport" aria-label="Live aircraft positions"><div id="mapTileLayer" class="map-layer" aria-hidden="true"></div><div id="mapMarkers" class="map-layer"></div><div class="map-north">↑ N</div><div id="mapAttribution" class="map-attribution" hidden>© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a> · <a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener noreferrer">Report issue</a></div></div>
 <div class="map-legend"><span><i style="background:#5edb9c"></i>Below 5,000 ft</span><span><i style="background:#ffe16c"></i>5–15k ft</span><span><i style="background:#ffad5c"></i>15–30k ft</span><span><i style="background:#bfa0ff"></i>30k+ ft</span><span><i style="background:#aeb8ca"></i>Unknown altitude</span><span><i style="background:#3187df"></i>Receiver</span></div>
 <p id="mapStatus" class="small" role="status">Waiting for aircraft positions…</p><p id="mapSelection" class="small map-selection">Select an aircraft to see its callsign and altitude.</p>
@@ -433,7 +433,7 @@ $('saveAntenna').addEventListener('click',async()=>{
 let aircraftRefreshing=false;
 function aircraftViewVisible(){return authenticated&&(!$('map').hidden||(!$('dashboard').hidden&&$('trackedAircraftPanel').open));}
 // Browser-only Web Mercator map. No positions or tracks are stored on the ESP.
-let mapPlanes=[],mapOrigin=null,mapCentered=false,mapSelected=null,mapZoom=8,mapLat=0,mapLon=0,mapTilesEnabled=false,mapOriginLoading=false;
+let mapPlanes=[],mapOrigin=null,mapCentered=false,mapSelected=null,mapZoom=8,mapLat=0,mapLon=0,mapTilesEnabled=true,mapOriginLoading=false;
 let mapTotal=0,mapTruncated=false,mapDrag=null,mapTileFailed=false,mapSession=0;
 const mapTileNodes=new Map();
 const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
@@ -448,7 +448,7 @@ function mapUnproject(x,y,z){
 }
 function mapSetCenter(p){mapLat=p.latitude;mapLon=p.longitude;mapCentered=true;}
 function clearAircraftMapSnapshot(){mapPlanes=[];mapTotal=0;mapTruncated=false;mapSelected=null;$('mapMarkers').replaceChildren();$('mapSelection').textContent='Select an aircraft to see its callsign and altitude.';$('mapStatus').textContent='Waiting for aircraft positions…';}
-function resetAircraftMap(){++mapSession;clearAircraftMapSnapshot();mapOrigin=null;mapCentered=false;mapZoom=8;mapTilesEnabled=false;mapTileFailed=false;mapDrag=null;clearMapTiles();$('mapViewport').classList.remove('dragging');$('mapTilesToggle').textContent='Show street map';$('mapTilesToggle').setAttribute('aria-pressed','false');$('mapCenter').disabled=true;}
+function resetAircraftMap(){++mapSession;clearAircraftMapSnapshot();mapOrigin=null;mapCentered=false;mapZoom=8;mapTilesEnabled=true;mapTileFailed=false;mapDrag=null;clearMapTiles();$('mapViewport').classList.remove('dragging');$('mapTilesToggle').textContent='Hide street map';$('mapTilesToggle').setAttribute('aria-pressed','true');$('mapCenter').disabled=true;}
 function clearMapTiles(){
  for(const tile of mapTileNodes.values())tile.remove();
  mapTileNodes.clear();
@@ -465,7 +465,7 @@ function renderMapTiles(left,top,w,h){
    if(!img&&mapDrag)continue;
    if(!img){
     img=document.createElement('img');img.className='map-tile';img.alt='';img.draggable=false;
-    // Per-image origin referrer, only after explicit opt-in. Browser caching is respected.
+    // Browser-only tiles while authenticated Map is visible. Browser caching is respected.
     img.referrerPolicy='origin';img.onerror=()=>{if(!img.isConnected)return;mapTileFailed=true;img.hidden=true;};
     const wrapped=((tx%limit)+limit)%limit;
     img.src='https://tile.openstreetmap.org/'+mapZoom+'/'+wrapped+'/'+ty+'.png';
