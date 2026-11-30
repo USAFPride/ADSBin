@@ -120,12 +120,12 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 <p class="small">Forward validated aircraft frames to a saved Beast TCP destination reachable over LAN or VPN.</p>
 <div class="row">
 <div><label for="beastHost">Beast destination IPv4</label><input id="beastHost" placeholder="198.51.100.20"></div>
-<div><label for="beastPort">Beast TCP port</label><input id="beastPort" type="number" min="1" max="65535" value="30004"></div>
+<div><label for="beastPort">Beast TCP port</label><input id="beastPort" type="number" min="1" max="65535" placeholder="30004"></div>
 </div>
-<div class="actions"><button id="saveBeast" class="primary" type="button">Save settings</button><button id="beastToggle" class="primary" type="button">Enable forwarding</button></div>
+<div class="actions"><button id="saveBeast" class="primary" type="button">Save settings</button><button id="beastToggle" class="primary" type="button" disabled>Enable forwarding</button></div>
 <p id="networkSaveNotice" class="small" role="status"></p>
 <p id="beastState" class="small">Forwarding is disabled.</p>
-<p class="small">Trusted LAN bench test only. This transmits validated aircraft frames to the saved Beast TCP destination. Forwarding uses the configured destination and the receiver's current output format.</p>
+<p class="small">Trusted LAN bench test only. Saving a complete destination automatically enables forwarding unless manually disabled. This transmits validated aircraft frames to the saved Beast TCP destination. Forwarding uses the configured destination and the receiver's current output format.</p>
 </div>
 <div class="panel"><h2>MLAT</h2>
 <p id="receiverMlat" class="small">Unknown — waiting for receiver status.</p>
@@ -214,15 +214,18 @@ document.querySelectorAll('nav button[data-tab]').forEach(button=>button.addEven
   document.querySelectorAll('#app section').forEach(s=>s.hidden=s.id!==button.dataset.tab);
 }));
 function fmt(v){return v===null||v===undefined?'—':String(v)}
-let beastEnabled=false;
+let beastEnabled=false, beastConfigured=false, beastSaving=false;
 function updateBeastButton(){
-  $('beastToggle').textContent=beastEnabled?'Disable forwarding':'Enable forwarding';
+  $('beastToggle').disabled=beastSaving||!beastConfigured;
+  $('beastToggle').textContent=!beastConfigured?'Save destination first':beastEnabled?'Disable forwarding':'Enable forwarding';
 }
 $('beastToggle').addEventListener('click',async ()=>{
+ if(beastSaving||!beastConfigured)return;
  if(!beastEnabled && !confirm('Enable unencrypted Beast TCP forwarding to the configured LAN destination?'))return;
  const target=beastEnabled?'0':'1';
- const saved=await saveSettings({beast_enabled:target},'networkSaveNotice','Beast forwarding setting saved.');
- if(saved){beastEnabled=target==='1';updateBeastButton();}
+ beastSaving=true;updateBeastButton();
+ try{const saved=await saveSettings({beast_enabled:target},'networkSaveNotice','Beast forwarding setting saved.');
+ if(saved)beastEnabled=target==='1';}finally{beastSaving=false;updateBeastButton();refresh();}
 });
 let wifiPasswordSaved=false;
 const wifiPasswordMask='************';
@@ -322,7 +325,7 @@ async function loadSettings(){
   const maps={wifi_ssid:'ssid',beast_host:'beastHost',beast_port:'beastPort',
               wg_public:'wgPub',wg_endpoint:'wgEndpoint',wg_ip:'wgIP',wg_port:'wgPort'};
   Object.keys(maps).forEach(k=>{if(config[k]!==undefined)$(maps[k]).value=config[k];});
-  beastEnabled=config.beast_enabled==='1';updateBeastButton();
+  // Effective state comes from /api/status, not the optional saved preference.
   const canSavePassword=true;
   $('wifiPass').disabled=!canSavePassword;
   wifiPasswordSaved=!!config.wifi_password_configured;
@@ -359,8 +362,8 @@ $('saveBeast').addEventListener('click',async ()=>{
   if(!/^\d+$/.test(port)||!Number.isInteger(portNum)||portNum<1||portNum>65535){
     $('networkSaveNotice').textContent='Enter a Beast port between 1 and 65535.';return;
   }
-  await saveSettings({beast_host:host,beast_port:port},
-    'networkSaveNotice','Beast destination saved. Changes apply on the next TCP connection.');
+  if(await saveSettings({beast_host:host,beast_port:port},
+    'networkSaveNotice','Beast destination saved. Auto-start applies unless manually disabled; destination changes apply on next connection.'))refresh();
 });
 $('testWifi').addEventListener('click',async ()=>{
   $('wifiTestStatus').textContent='Requesting Wi-Fi connection test…';
@@ -413,7 +416,7 @@ $('saveAntenna').addEventListener('click',async()=>{
   const r=await fetch('/api/antenna',{method:'POST',headers:{'Content-Type':'application/json'},
    body:JSON.stringify({latitude:lat,longitude:lon,elevation_m:meters})});
   if(!r.ok)throw Error('HTTP '+r.status+' '+(await r.text()).slice(0,120));
-  $('antennaNotice').textContent='Antenna location saved. Aircraft range and bearing will update as positions arrive.';
+  $('antennaNotice').textContent='Antenna location saved. Aircraft range and bearing will update as positions arrive.';refresh();
  }catch(e){$('antennaNotice').textContent='Save failed: '+e.message;}
  finally{$('saveAntenna').disabled=false;}
 });
@@ -460,17 +463,17 @@ async function refreshAircraft(){
 }
 
 $('trackedAircraftPanel').addEventListener('toggle',()=>{if($('trackedAircraftPanel').open&&!$('dashboard').hidden)refreshAircraft();});
-let mlatEnabled=null, mlatSupported=false, mlatSaving=false;
+let mlatEnabled=null, mlatSupported=false, mlatConfigured=false, mlatSaving=false;
 let mlatRevision=0;
 function renderMlatControl(){
- $('mlatToggle').disabled=mlatSaving||!mlatSupported||typeof mlatEnabled!=='boolean';
- $('mlatToggle').textContent=mlatSaving?'Saving…':!mlatSupported?'MLAT unavailable':mlatEnabled===true?'Disable MLAT':mlatEnabled===false?'Enable MLAT':'Enable / Disable MLAT';
+ $('mlatToggle').disabled=mlatSaving||!mlatSupported||!mlatConfigured||typeof mlatEnabled!=='boolean';
+ $('mlatToggle').textContent=mlatSaving?'Saving…':!mlatSupported?'MLAT unavailable':!mlatConfigured?'Save receiver and destination first':mlatEnabled===true?'Disable MLAT':mlatEnabled===false?'Enable MLAT':'Enable / Disable MLAT';
  $('receiverMlat').textContent=mlatEnabled===true?'Experimental timestamps enabled':mlatEnabled===false?'Timestamp output disabled':'Unknown';
  serviceStatus('dashboardMlat',mlatEnabled===true?'warn':'muted',mlatEnabled===true?'Sync unknown':mlatEnabled===false?'Disabled':'Unknown');
- $('mlatStatus').textContent=mlatEnabled===true?'Enabled — remote synchronization unknown.':mlatEnabled===false?'Disabled — no MLAT timestamps sent.':'Unknown — status unavailable.';
+ $('mlatStatus').textContent=mlatEnabled===true?'Enabled — remote synchronization unknown.':mlatEnabled===false?(!mlatConfigured?'Save Beast destination, antenna coordinates and elevation first.':'Disabled — no MLAT timestamps sent.'):'Unknown — status unavailable.';
 }
 $('mlatToggle').addEventListener('click',async()=>{
- if(mlatSaving||!mlatSupported||typeof mlatEnabled!=='boolean')return;
+ if(mlatSaving||!mlatSupported||!mlatConfigured||typeof mlatEnabled!=='boolean')return;
  const target=!mlatEnabled;
  mlatSaving=true;++mlatRevision;renderMlatControl();
  $('mlatSaveNotice').textContent='';
@@ -528,6 +531,7 @@ async function refresh(){
   $('tunerStatus').textContent='Configured RF: '+mhz(d.configured_freq_hz)+' · Programmed LO: '+mhz(d.pll_lo_hz)+' · PLL (last tune): '+(d.pll_locked===true?'Locked':d.pll_locked===false?'Not locked':'Unknown');
   if(!mlatSaving&&revision===mlatRevision){
    mlatSupported=d.mlat_supported===true;
+   mlatConfigured=d.mlat_configured===true;
    mlatEnabled=typeof d.mlat_timestamps_enabled==='boolean'?d.mlat_timestamps_enabled:null;
    renderMlatControl();
   }
@@ -543,6 +547,7 @@ async function refresh(){
     !d.usb_present?'Not detected':!d.streaming?'Stopped':d.pll_locked===false?'PLL not locked':d.pll_locked!==true?'Streaming · lock unknown':'Streaming');
   serviceStatus('wifiHealth',d.station_connected?'good':d.station_connecting?'warn':'bad',d.station_connected?'Connected':d.station_connecting?'Connecting':'Disconnected');
   serviceStatus('wgHealth','muted','Not implemented');
+  if(!beastSaving){beastConfigured=d.beast_configured===true;beastEnabled=d.beast_enabled===true;updateBeastButton();}
   serviceStatus('beastHealth',!d.beast_enabled?'muted':d.beast_connected?'good':'warn',!d.beast_enabled?'Disabled':d.beast_connected?'Connected':'Connecting');
   const failed=!d.usb_present||!d.streaming||d.pll_locked===false||(Number.isFinite(t)&&t>=95);
   const degraded=!d.station_connected||(d.beast_enabled&&!d.beast_connected)||!Number.isFinite(t)||t>=80||d.pll_locked!==true;
@@ -558,7 +563,7 @@ async function refresh(){
    ' · queued: '+d.beast_queued+' · last socket error: '+d.beast_last_socket_error+
    ' · last successful send: '+(d.beast_last_send_uptime_s ? (d.uptime_s-d.beast_last_send_uptime_s)+' seconds ago' : 'not yet');
   $('raw').textContent=JSON.stringify(d,null,2);
- }catch(err){$('state').textContent='Web link unavailable';$('state').className='state err';dashboardUnavailable();if(!mlatSaving&&revision===mlatRevision){mlatEnabled=null;mlatSupported=false;renderMlatControl();}$('tunerStatus').textContent='Status unavailable';$('temp').textContent='—';$('tempState').textContent='Unavailable';$('tempState').style.color='';}
+ }catch(err){$('state').textContent='Web link unavailable';$('state').className='state err';dashboardUnavailable();beastConfigured=false;updateBeastButton();if(!mlatSaving&&revision===mlatRevision){mlatEnabled=null;mlatSupported=false;mlatConfigured=false;renderMlatControl();}$('tunerStatus').textContent='Status unavailable';$('temp').textContent='—';$('tempState').textContent='Unavailable';$('tempState').style.color='';}
 }
 authState();
 </script></body></html>
