@@ -504,12 +504,12 @@ function renderAircraftMap(){
   if(Number.isFinite(p.track_deg)){shape.setAttribute('d','M16 2 19 12 30 19 30 22 19 18 19 26 23 29 23 31 16 28 9 31 9 29 13 26 13 18 2 22 2 19 13 12Z');shape.setAttribute('transform','rotate('+p.track_deg+' 16 16)');}
   else{shape.setAttribute('cx','16');shape.setAttribute('cy','16');shape.setAttribute('r','5');}
   shape.setAttribute('fill',mapAltitudeColor(p.altitude_ft));shape.setAttribute('stroke','#17202a');shape.setAttribute('stroke-width','1');svg.append(shape);marker.append(svg);
-  marker.addEventListener('click',()=>{mapSelected=p.icao;$('mapSelection').textContent=mapAircraftDescription(p);});
+  marker.addEventListener('click',()=>{mapSelected=mapSelected===p.icao?null:p.icao;$('mapSelection').textContent=mapSelected===null?'':mapAircraftDescription(p);});
   layer.append(marker);
  }
  const selected=mapPlanes.find(p=>p.icao===mapSelected);
  if(selected)$('mapSelection').textContent=mapAircraftDescription(selected);
- else if(mapSelected){mapSelected=null;$('mapSelection').textContent='Selected aircraft no longer has a valid position.';}
+ else if(mapSelected){mapSelected=null;$('mapSelection').textContent='';}
  $('mapStatus').textContent=shown+' visible · '+mapPlanes.length+' with positions · '+mapTotal+' tracked'+(mapTruncated?' (API snapshot limited)':'')+(mapTileFailed&&mapTilesEnabled?' · Some street tiles unavailable':'');
  $('mapCenter').disabled=!mapOrigin;
  $('mapZoomIn').disabled=mapZoom>=12;$('mapZoomOut').disabled=mapZoom<=4;
