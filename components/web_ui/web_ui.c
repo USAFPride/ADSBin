@@ -65,11 +65,8 @@ esp_err_t web_ui_status_get(httpd_req_t *req)
     wifi_station_get_snapshot(&station);
     remote_beast_stats_t beast = {0};
     remote_beast_get_stats(&beast);
-#if defined(CONFIG_ADSBIN_MLAT_EXPERIMENTAL) && CONFIG_ADSBIN_MLAT_EXPERIMENTAL
-    const char *mlat_timestamps_enabled = "true";
-#else
-    const char *mlat_timestamps_enabled = "false";
-#endif
+    const char *mlat_timestamps_enabled = remote_beast_mlat_enabled() ? "true" : "false";
+    const char *mlat_supported = remote_beast_mlat_supported() ? "true" : "false";
     traffic_stats_t traffic = {0};
     bool traffic_ok = s_traffic && traffic_get_stats(s_traffic, &traffic) == ESP_OK;
     char messages_json[24], range_json[32];
@@ -85,7 +82,7 @@ esp_err_t web_ui_status_get(httpd_req_t *req)
        "\"uptime_ms\":%llu,\"accepted_messages\":%s,\"peak_range_nm\":%s,"
        "\"usb_present\":%s,\"streaming\":%s,"
        "\"configured_freq_hz\":%lu,\"pll_lo_hz\":%lu,\"pll_locked\":%s,"
-       "\"mlat_timestamps_enabled\":%s,"
+       "\"mlat_timestamps_enabled\":%s,\"mlat_supported\":%s,\"mlat_configured\":%s,\"beast_configured\":%s,"
        "\"usb_drops\":%llu,\"dsp_drops\":%llu,"
        "\"usb_stalls\":%lu,\"usb_resets\":%lu,"
        "\"usb_bytes\":%llu,\"usb_urbs\":%llu,"
@@ -107,7 +104,9 @@ esp_err_t web_ui_status_get(httpd_req_t *req)
        (unsigned long)receiver.configured_freq_hz,
        (unsigned long)receiver.pll_lo_hz,
        receiver.pll_lock_known ? (receiver.pll_locked ? "true" : "false") : "null",
-       mlat_timestamps_enabled,
+       mlat_timestamps_enabled, mlat_supported,
+       remote_beast_mlat_configured() ? "true" : "false",
+       remote_beast_destination_configured() ? "true" : "false",
        (unsigned long long)usb.overflow_drops,
        (unsigned long long)demod.iq_blocks_dropped,
        (unsigned long)usb.usb_stall_count,
@@ -268,7 +267,7 @@ static esp_err_t aircraft_get(httpd_req_t *req)
 
 /* Antenna elevation is separate from the existing persistent ownship lat/lon,
  * retaining compatibility with the validated config schema. Web management
- * never enables MLAT or changes Beast timestamps. */
+ * keeps antenna settings independent of MLAT timestamp control. */
 #define ANTENNA_NVS_NAMESPACE "web_cfg"
 #define ANTENNA_ELEVATION_KEY "ant_msl_m"
 
@@ -311,9 +310,9 @@ static esp_err_t antenna_get(httpd_req_t *req)
         cJSON_AddNumberToObject(root,"longitude",ref.lon_deg);
     }
     if(has_alt)cJSON_AddNumberToObject(root,"elevation_m",alt);
-    cJSON_AddBoolToObject(root,"mlat_enabled",false);
-    cJSON_AddBoolToObject(root,"mlat_supported",false);
-    cJSON_AddStringToObject(root,"mlat_status","Unavailable: accurate Beast timestamps not implemented");
+    cJSON_AddBoolToObject(root,"mlat_enabled",remote_beast_mlat_enabled());
+    cJSON_AddBoolToObject(root,"mlat_supported",remote_beast_mlat_supported());
+    cJSON_AddStringToObject(root,"mlat_status",remote_beast_mlat_enabled() ? "Enabled; remote synchronization unknown" : "Disabled");
     char *json=cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     if(!json)return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"Out of memory");
@@ -345,10 +344,10 @@ static esp_err_t antenna_post(httpd_req_t *req)
     const cJSON *lon=cJSON_GetObjectItemCaseSensitive(obj,"longitude");
     const cJSON *elev=cJSON_GetObjectItemCaseSensitive(obj,"elevation_m");
     const cJSON *mlat=cJSON_GetObjectItemCaseSensitive(obj,"mlat_enabled");
-    /* Reject attempts to activate unsupported MLAT, even via direct API. */
+    /* Accept the legacy false field as a no-op; MLAT is controlled separately. */
     if(mlat && (!cJSON_IsBool(mlat) || cJSON_IsTrue(mlat))){
         cJSON_Delete(obj);
-        return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"MLAT is not supported");
+        return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Use /api/mlat to change MLAT");
     }
     if(!cJSON_IsNumber(lat)||!cJSON_IsNumber(lon)||!cJSON_IsNumber(elev)||
        !isfinite(lat->valuedouble)||!isfinite(lon->valuedouble)||
@@ -374,8 +373,43 @@ static esp_err_t antenna_post(httpd_req_t *req)
     err=ownship_set_manual(latitude,longitude,true);
     if(err!=ESP_OK)return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"Reference save failed");
     antenna_update_reference_altitude();
+    remote_beast_reload_policy();
     httpd_resp_set_type(req,"application/json; charset=utf-8");
-    return httpd_resp_sendstr(req,"{\"saved\":true,\"mlat_enabled\":false}");
+    return httpd_resp_sendstr(req,remote_beast_mlat_enabled() ? "{\"saved\":true,\"mlat_enabled\":true}" : "{\"saved\":true,\"mlat_enabled\":false}");
+}
+
+/* Local authenticated runtime policy update. Never changes the sample clock. */
+static esp_err_t mlat_post(httpd_req_t *req)
+{
+    if (!web_auth_require(req)) return ESP_OK;
+    if (!remote_beast_mlat_supported())
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "MLAT capability not compiled in");
+    if (req->content_len <= 0 || req->content_len > 64)
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid length");
+    char body[65] = {0};
+    size_t got = 0;
+    while (got < req->content_len) {
+        int n = httpd_req_recv(req, body + got, req->content_len - got);
+        if (n <= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Incomplete request");
+        got += (size_t)n;
+    }
+    cJSON *obj = cJSON_ParseWithOpts(body, NULL, true);
+    const cJSON *enabled = cJSON_GetObjectItemCaseSensitive(obj, "enabled");
+    if (!cJSON_IsObject(obj) || !cJSON_IsBool(enabled) || cJSON_GetArraySize(obj) != 1) {
+        cJSON_Delete(obj);
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Expected one boolean enabled field");
+    }
+    bool target = cJSON_IsTrue(enabled);
+    cJSON_Delete(obj);
+    if (target && !remote_beast_mlat_configured())
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Save Beast destination and antenna location/elevation first");
+    esp_err_t err = remote_beast_set_mlat_enabled(target);
+    if (err != ESP_OK)
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "MLAT preference save failed");
+    ESP_LOGI(TAG, "MLAT timestamp output %s", target ? "enabled" : "disabled");
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, target ? "{\"saved\":true,\"enabled\":true}" : "{\"saved\":true,\"enabled\":false}");
 }
 
 esp_err_t web_ui_start(size_t (*aircraft_count)(void), traffic_handle_t traffic)
@@ -389,7 +423,7 @@ esp_err_t web_ui_start(size_t (*aircraft_count)(void), traffic_handle_t traffic)
     config.stack_size = 12288;
     /* traffic_iterate/traffic_set_ownship are Core-1-only by contract. */
     config.core_id = 1;
-    config.max_uri_handlers = 20;
+    config.max_uri_handlers = 21;
     config.recv_wait_timeout = 5;
     config.send_wait_timeout = 5;
     config.lru_purge_enable = true;
@@ -403,11 +437,13 @@ esp_err_t web_ui_start(size_t (*aircraft_count)(void), traffic_handle_t traffic)
     const httpd_uri_t aircraft = {.uri="/api/aircraft", .method=HTTP_GET, .handler=aircraft_get};
     const httpd_uri_t antenna_read = {.uri="/api/antenna", .method=HTTP_GET, .handler=antenna_get};
     const httpd_uri_t antenna_write = {.uri="/api/antenna", .method=HTTP_POST, .handler=antenna_post};
+    const httpd_uri_t mlat_write = {.uri="/api/mlat", .method=HTTP_POST, .handler=mlat_post};
     err = httpd_register_uri_handler(s_server, &root);
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &api);
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &aircraft);
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &antenna_read);
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &antenna_write);
+    if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &mlat_write);
     if (err != ESP_OK) {
         httpd_stop(s_server);
         s_server = NULL;
