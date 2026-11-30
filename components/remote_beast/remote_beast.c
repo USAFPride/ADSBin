@@ -17,8 +17,60 @@
 #include <string.h>
 #include <unistd.h>
 
+/* Accessed by the HTTP and Beast sender tasks, never the RF acquisition task. */
+static bool s_mlat_enabled;
+#define MLAT_NVS_KEY "mlat_enabled"
+
+bool remote_beast_mlat_supported(void)
+{
+#if defined(CONFIG_ADSBIN_MLAT_EXPERIMENTAL) && CONFIG_ADSBIN_MLAT_EXPERIMENTAL && (defined(CONFIG_ADSBIN_REMOTE_ENABLE) || defined(CONFIG_ADSBIN_WEB_HTTP_CONFIG))
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool remote_beast_mlat_enabled(void)
+{
+    return remote_beast_mlat_supported() && __atomic_load_n(&s_mlat_enabled, __ATOMIC_ACQUIRE);
+}
+
+esp_err_t remote_beast_set_mlat_enabled(bool enabled)
+{
+    if (!remote_beast_mlat_supported()) return ESP_ERR_NOT_SUPPORTED;
+    nvs_handle_t n;
+    esp_err_t err = nvs_open("web_cfg", NVS_READWRITE, &n);
+    if (err != ESP_OK) return err;
+    err = nvs_set_u8(n, MLAT_NVS_KEY, enabled ? 1 : 0);
+    if (err == ESP_OK) err = nvs_commit(n);
+    nvs_close(n);
+    if (err == ESP_OK) __atomic_store_n(&s_mlat_enabled, enabled, __ATOMIC_RELEASE);
+    return err;
+}
+
+
 #if defined(CONFIG_ADSBIN_REMOTE_ENABLE) || defined(CONFIG_ADSBIN_WEB_HTTP_CONFIG)
 static const char *TAG = "remote_beast";
+
+static void mlat_load_preference(void)
+{
+    bool enabled = false;
+    if (remote_beast_mlat_supported()) {
+        nvs_handle_t n;
+        uint8_t saved = 0;
+        esp_err_t err = nvs_open("web_cfg", NVS_READONLY, &n);
+        if (err == ESP_OK) {
+            err = nvs_get_u8(n, MLAT_NVS_KEY, &saved);
+            nvs_close(n);
+        }
+        /* No saved key: preserve existing build-enabled behavior. Other
+         * read errors or invalid values fail closed rather than enable MLAT. */
+        enabled = err == ESP_ERR_NVS_NOT_FOUND || (err == ESP_OK && saved == 1);
+        if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND)
+            ESP_LOGW(TAG, "MLAT preference read failed: %s", esp_err_to_name(err));
+    }
+    __atomic_store_n(&s_mlat_enabled, enabled, __ATOMIC_RELEASE);
+}
 static QueueHandle_t s_frames;
 static volatile uint32_t s_dropped;
 static volatile uint32_t s_sent, s_attempts, s_failures, s_reconnects, s_discarded;
@@ -55,7 +107,8 @@ static bool bench_enabled(void) {
 #define CONFIG_ADSBIN_REMOTE_QUEUE 256
 #endif
 /* Beast payload: escape every 0x1a; type '2' for 56-bit and '3' for 112-bit frames.
- * Sample-derived 12 MHz timestamps are experimental and disabled by default.
+ * Sample-derived 12 MHz timestamps require the experimental build capability
+ * and runtime preference. A disabled or invalid sample clock emits zeros.
  * They are not MLAT-qualified until RF sample continuity is field-verified.
  * RSSI magnitude is not calibrated; set zero rather than fabricate it.
  */
@@ -65,8 +118,8 @@ static size_t encode(const modes_frame_t *f, uint8_t *out, size_t cap)
     uint8_t raw[21] = {0};
     const size_t n = 7 + f->len_bytes; // 6 timestamp bytes, 1 signal, 7/14 payload
     memcpy(raw + 7, f->data, f->len_bytes);
-#if defined(CONFIG_ADSBIN_MLAT_EXPERIMENTAL)
-    if (f->beast_clock_valid) {
+#if defined(CONFIG_ADSBIN_MLAT_EXPERIMENTAL) && CONFIG_ADSBIN_MLAT_EXPERIMENTAL
+    if (remote_beast_mlat_enabled() && f->beast_clock_valid) {
         for (unsigned i = 0; i < 6; ++i) {
             raw[i] = (uint8_t)(f->beast_ticks >> (40u - 8u * i));
         }
@@ -239,6 +292,7 @@ static void sender(void *arg)
 esp_err_t remote_beast_start(void)
 {
     if (s_frames) return ESP_OK;
+    mlat_load_preference();
     s_frames = xQueueCreate(CONFIG_ADSBIN_REMOTE_QUEUE, sizeof(modes_frame_t));
     if (!s_frames) return ESP_ERR_NO_MEM;
     if (xTaskCreatePinnedToCore(sender, "beast_tcp", 4096, NULL, 4, NULL, 1) != pdPASS)

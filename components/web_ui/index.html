@@ -131,7 +131,8 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 <p id="receiverMlat" class="small">Unknown — waiting for receiver status.</p>
 <p id="mlatStatus" class="small" role="status">Remote synchronization unknown.</p>
 <div class="actions"><button id="mlatToggle" class="primary" type="button" disabled>Enable / Disable MLAT</button></div>
-<p class="small">Runtime MLAT control is not yet implemented. The button is a placeholder; timestamp generation currently follows the firmware build configuration. Remote synchronization requires explicit feedback from the feeder.</p></div>
+<p id="mlatSaveNotice" class="small" role="status"></p>
+<p class="small">Controls sample-derived timestamps in Beast output, without stopping ADS-B reception or forwarding. Remote synchronization requires explicit feedback from the feeder.</p></div>
 </section>
 <section id="security" hidden><div class="panel"><h2>Device password</h2><p class="small">The password secures web administration only. The AP remains open. Changing the password invalidates every session without restarting the receiver.</p><form id="changeForm"><div class="row"><div><label for="currentPass">Current password</label><input id="currentPass" type="password" required autocomplete="current-password"></div><div><label for="newPass">New password</label><input id="newPass" type="password" required autocomplete="new-password"></div><div><label for="confirmPass">Confirm password</label><input id="confirmPass" type="password" required autocomplete="new-password"></div></div><p id="passwordMessage" class="small" role="status"></p><button class="primary">Change password</button></form></div><div class="panel"><h2>Local management</h2><p class="small">Authenticate from the internal AP or any reachable private IPv4 network, including routed VLANs. No subnet allowlist is required. Do not expose HTTP to the Internet.</p></div><div class="panel"><h2>Physical recovery</h2><p class="small">Press and release BOOT five times within ten seconds to erase saved settings and return to first-time setup. RST only restarts the device. No remote factory reset endpoint exists.</p></div><div class="panel"><h2>Development storage protection</h2><p class="small">AES-GCM encrypted secret values; PBKDF2 password hash; key stored in flash for reversible development. No eFuse programming or production physical-extraction protection. HTTP has no transport encryption.</p></div></section><section id="system" hidden>
 <div class="panel"><h2>Maintenance</h2><p class="small">Firmware update, reboot, configuration import/export, and secure provisioning will be added after authentication and recovery safeguards.</p></div>
@@ -410,7 +411,7 @@ $('saveAntenna').addEventListener('click',async()=>{
  $('saveAntenna').disabled=true;
  try{
   const r=await fetch('/api/antenna',{method:'POST',headers:{'Content-Type':'application/json'},
-   body:JSON.stringify({latitude:lat,longitude:lon,elevation_m:meters,mlat_enabled:false})});
+   body:JSON.stringify({latitude:lat,longitude:lon,elevation_m:meters})});
   if(!r.ok)throw Error('HTTP '+r.status+' '+(await r.text()).slice(0,120));
   $('antennaNotice').textContent='Antenna location saved. Aircraft range and bearing will update as positions arrive.';
  }catch(e){$('antennaNotice').textContent='Save failed: '+e.message;}
@@ -459,6 +460,36 @@ async function refreshAircraft(){
 }
 
 $('trackedAircraftPanel').addEventListener('toggle',()=>{if($('trackedAircraftPanel').open&&!$('dashboard').hidden)refreshAircraft();});
+let mlatEnabled=null, mlatSupported=false, mlatSaving=false;
+let mlatRevision=0;
+function renderMlatControl(){
+ $('mlatToggle').disabled=mlatSaving||!mlatSupported||typeof mlatEnabled!=='boolean';
+ $('mlatToggle').textContent=mlatSaving?'Saving…':!mlatSupported?'MLAT unavailable':mlatEnabled===true?'Disable MLAT':mlatEnabled===false?'Enable MLAT':'Enable / Disable MLAT';
+ $('receiverMlat').textContent=mlatEnabled===true?'Experimental timestamps enabled':mlatEnabled===false?'Timestamp output disabled':'Unknown';
+ serviceStatus('dashboardMlat',mlatEnabled===true?'warn':'muted',mlatEnabled===true?'Sync unknown':mlatEnabled===false?'Disabled':'Unknown');
+ $('mlatStatus').textContent=mlatEnabled===true?'Enabled — remote synchronization unknown.':mlatEnabled===false?'Disabled — no MLAT timestamps sent.':'Unknown — status unavailable.';
+}
+$('mlatToggle').addEventListener('click',async()=>{
+ if(mlatSaving||!mlatSupported||typeof mlatEnabled!=='boolean')return;
+ const target=!mlatEnabled;
+ mlatSaving=true;++mlatRevision;renderMlatControl();
+ $('mlatSaveNotice').textContent='';
+ try{
+  const r=await fetch('/api/mlat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:target})});
+  if(r.status===401){showAuth(true,'Session expired. Log in again.');return;}
+  if(!r.ok)throw Error('HTTP '+r.status+' '+(await r.text()).slice(0,120));
+  const d=await r.json();
+  if(d.saved!==true||d.enabled!==target)throw Error('Unexpected response');
+  mlatEnabled=d.enabled;
+  $('mlatSaveNotice').textContent=target?'MLAT enabled. Waiting for remote synchronization.':'MLAT disabled. ADS-B forwarding continues.';
+ }catch(e){
+  mlatEnabled=null;
+  $('mlatSaveNotice').textContent='Unable to confirm change: '+e.message;
+ }finally{
+  mlatSaving=false;++mlatRevision;renderMlatControl();
+  if(authenticated)refresh();
+ }
+});
 let previousMessageSample=null;
 function serviceStatus(id,tone,label){
  const el=$(id);
@@ -473,6 +504,7 @@ function dashboardUnavailable(){
  for(const id of ['aircraft','trackedAircraftCount','messageRate','maxRange','temp','tempF','uptime'])$(id).textContent='—';
 }
 async function refresh(){
+ const revision=mlatRevision;
  try{
   const r=await fetch('/api/status',{cache:'no-store'});
   if(r.status===401){showAuth(true,'Session expired. Log in again.');return;}
@@ -494,12 +526,11 @@ async function refresh(){
   ts.style.color=!Number.isFinite(t)?'':t>=95?'#ffafbc':t>=80?'#e6be68':'#85e3bd';
   const mhz=v=>Number.isFinite(v)&&v>0?(v/1000000).toFixed(6)+' MHz':'Unavailable';
   $('tunerStatus').textContent='Configured RF: '+mhz(d.configured_freq_hz)+' · Programmed LO: '+mhz(d.pll_lo_hz)+' · PLL (last tune): '+(d.pll_locked===true?'Locked':d.pll_locked===false?'Not locked':'Unknown');
-  const timestamp=d.mlat_timestamps_enabled;
-  $('mlatToggle').textContent=timestamp===true?'Disable MLAT':timestamp===false?'Enable MLAT':'Enable / Disable MLAT';
-  $('receiverMlat').textContent=timestamp===true?'Experimental timestamps enabled':timestamp===false?'Disabled':'Unknown';
-  const mlat=timestamp===false?'Disabled':timestamp===true?'Enabled — synchronization unknown':'Unknown';
-  serviceStatus('dashboardMlat',timestamp===true?'warn':'muted',timestamp===true?'Sync unknown':timestamp===false?'Disabled':'Unknown');
-  $('mlatStatus').textContent=mlat+'; remote feeder feedback unavailable.';
+  if(!mlatSaving&&revision===mlatRevision){
+   mlatSupported=d.mlat_supported===true;
+   mlatEnabled=typeof d.mlat_timestamps_enabled==='boolean'?d.mlat_timestamps_enabled:null;
+   renderMlatControl();
+  }
   const days=Math.floor(d.uptime_s/86400);
   $('uptime').textContent=(days?days+'d ':'')+Math.floor(d.uptime_s%86400/3600)+'h '+Math.floor(d.uptime_s%3600/60)+'m';
   const validSample=Number.isFinite(d.accepted_messages)&&Number.isFinite(d.uptime_ms);
@@ -527,7 +558,7 @@ async function refresh(){
    ' · queued: '+d.beast_queued+' · last socket error: '+d.beast_last_socket_error+
    ' · last successful send: '+(d.beast_last_send_uptime_s ? (d.uptime_s-d.beast_last_send_uptime_s)+' seconds ago' : 'not yet');
   $('raw').textContent=JSON.stringify(d,null,2);
- }catch(err){$('state').textContent='Web link unavailable';$('state').className='state err';dashboardUnavailable();$('mlatToggle').textContent='Enable / Disable MLAT';$('mlatStatus').textContent='Unknown — status unavailable';$('receiverMlat').textContent='Unknown';$('tunerStatus').textContent='Status unavailable';$('temp').textContent='—';$('tempState').textContent='Unavailable';$('tempState').style.color='';}
+ }catch(err){$('state').textContent='Web link unavailable';$('state').className='state err';dashboardUnavailable();if(!mlatSaving&&revision===mlatRevision){mlatEnabled=null;mlatSupported=false;renderMlatControl();}$('tunerStatus').textContent='Status unavailable';$('temp').textContent='—';$('tempState').textContent='Unavailable';$('tempState').style.color='';}
 }
 authState();
 </script></body></html>
