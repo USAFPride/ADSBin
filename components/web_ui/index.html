@@ -34,6 +34,7 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 .operational-panel{padding:20px 24px}.operational-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}.operational-heading h2{margin:0;font-size:19px}.operational-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px 18px;margin:22px 0}.metric-label{font-size:13px;color:#a9b8ce}.metric-value{font-size:25px;font-weight:750;margin-top:6px;font-variant-numeric:tabular-nums}.service-list{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:18px 10px;border-top:1px solid #34445d;border-bottom:1px solid #34445d;padding:20px 0}.service-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:8px 0;font-size:14px}.service{display:flex;flex-direction:column;align-items:center;gap:7px;text-align:center;min-width:0}.service-icon{display:inline-flex;flex-shrink:0}.service-icon svg{width:23px;height:23px;display:block}.service-name{font-size:14px;font-weight:700;color:#e7edf7}.service-text{font-size:12px;line-height:1.4;color:#c0cde0;overflow-wrap:anywhere}.service.warn .service-text,.service.bad .service-text{color:inherit}@media(max-width:600px){.service-list{display:flex;flex-wrap:wrap;justify-content:center;gap:18px 0}.service{flex:0 0 33.333%;padding:0 5px}}.service.good{color:#85e3bd}.service.warn{color:#e6be68}.service.bad{color:#ffafbc}.service.muted{color:#93a7c4}.state.warn{background:#40351e;color:#e6be68}.uptime-row{padding:18px 0 0}.uptime-row span:last-child{font-variant-numeric:tabular-nums}@media(max-width:480px){.operational-panel{padding:16px}.metric-value{font-size:23px}.service-row{font-size:13px}}
 .aircraft-heading{display:flex;align-items:center;justify-content:space-between;gap:14px;cursor:pointer;list-style:none}.aircraft-heading::-webkit-details-marker{display:none}.aircraft-heading:focus-visible{outline:2px solid #5687c3;outline-offset:5px;border-radius:4px}.aircraft-heading-label{display:flex;align-items:center;gap:14px;font-size:18px;font-weight:700}.aircraft-count{font-size:29px;font-weight:750;font-variant-numeric:tabular-nums}.aircraft-chevron{flex-shrink:0;color:#93a7c4;transform:rotate(-90deg)}.aircraft-panel[open]>.aircraft-heading .aircraft-chevron{transform:rotate(0deg)}.aircraft-panel-body{margin-top:14px}
 .map-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}.map-toolbar button{background:#1c3452;color:#e7edf7;border:1px solid #49729e;border-radius:7px;padding:9px 12px;cursor:pointer}.map-toolbar button:disabled{opacity:.45;cursor:default}.map-viewport{position:relative;height:clamp(320px,65vh,690px);overflow:hidden;background-color:#0c1726;background-image:linear-gradient(#223146 1px,transparent 1px),linear-gradient(90deg,#223146 1px,transparent 1px);background-size:64px 64px;border:1px solid #34445d;border-radius:10px;touch-action:none;cursor:grab}.map-viewport.dragging{cursor:grabbing}.map-layer{position:absolute;inset:0;pointer-events:none}.map-tile{position:absolute;width:256px;height:256px;max-width:none;opacity:.72;filter:brightness(.78) saturate(.65);user-select:none}.map-marker{position:absolute;transform:translate(-50%,-50%);width:30px;height:30px;pointer-events:auto;border:0;background:none;padding:0;cursor:pointer;color:inherit}.map-marker svg{width:30px;height:30px;filter:drop-shadow(0 1px 2px #000);display:block}.map-marker:focus-visible{outline:2px solid white;border-radius:5px}.map-receiver{position:absolute;transform:translate(-50%,-50%);width:13px;height:13px;border:2px solid #fff;border-radius:50%;background:#3187df;box-shadow:0 0 0 3px #3187df66;pointer-events:none}.map-attribution{position:absolute;right:0;bottom:0;background:#101b2bea;padding:4px 7px;color:#d6e1ef;font-size:11px;z-index:2}.map-attribution a{color:#c9e3ff}.map-legend{display:flex;flex-wrap:wrap;gap:9px 16px;margin-top:12px;font-size:12px;color:#b8c9e1}.map-legend span{display:inline-flex;align-items:center;gap:6px}.map-legend i{width:10px;height:10px;border-radius:50%;display:inline-block}.map-selection{min-height:1.3em;margin-top:10px;font-size:26px;font-weight:700}.map-north{position:absolute;left:10px;top:10px;color:#fff;background:#101b2bd9;padding:4px 8px;border-radius:5px;font-size:12px;pointer-events:none}
+.map-radar-tile{position:absolute;width:256px;height:256px;max-width:none;opacity:.5;user-select:none}.map-radar-status{font-size:12px;color:#b8c9e1;margin-top:8px}
 </style>
 </head>
 <body>
@@ -76,10 +77,10 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 </section>
 <section id="map" hidden>
 <div class="panel"><h2>Live aircraft map</h2>
-<div class="map-toolbar"><button id="mapZoomIn" type="button" aria-label="Zoom in">+</button><button id="mapZoomOut" type="button" aria-label="Zoom out">−</button><button id="mapCenter" type="button">Center receiver</button><button id="mapTilesToggle" type="button" title="Street tiles load directly from OpenStreetMap and disclose the viewed region and browser origin. Select to disable." aria-pressed="true">Hide street map</button></div>
-<div id="mapViewport" class="map-viewport" aria-label="Live aircraft positions"><div id="mapTileLayer" class="map-layer" aria-hidden="true"></div><div id="mapMarkers" class="map-layer"></div><div class="map-north">↑ N</div><div id="mapAttribution" class="map-attribution" hidden>© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a> · <a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener noreferrer">Report issue</a></div></div>
-<div class="map-legend"><span><i style="background:#5edb9c"></i>Below 5,000 ft</span><span><i style="background:#ffe16c"></i>5–15k ft</span><span><i style="background:#ffad5c"></i>15–30k ft</span><span><i style="background:#bfa0ff"></i>30k+ ft</span><span><i style="background:#aeb8ca"></i>Unknown altitude</span><span><i style="background:#3187df"></i>Receiver</span></div>
-<p id="mapStatus" class="small" role="status">Waiting for aircraft positions…</p><p id="mapSelection" class="small map-selection">Select an aircraft to see its callsign and altitude.</p>
+<div class="map-toolbar"><button id="mapZoomIn" type="button" aria-label="Zoom in">+</button><button id="mapZoomOut" type="button" aria-label="Zoom out">−</button><button id="mapCenter" type="button">Center receiver</button><button id="mapTilesToggle" type="button" title="Street tiles load directly from OpenStreetMap and disclose the viewed region and browser origin. Select to disable." aria-pressed="true">Hide street map</button><button id="mapRadarToggle" type="button" title="Radar imagery is downloaded directly from Iowa Environmental Mesonet and discloses the viewed region. Not for flight planning." aria-pressed="true">Hide radar</button></div>
+<div id="mapViewport" class="map-viewport" aria-label="Live aircraft positions"><div id="mapTileLayer" class="map-layer" aria-hidden="true"></div><div id="mapRadarLayer" class="map-layer" aria-hidden="true"></div><div id="mapMarkers" class="map-layer"></div><div class="map-north">↑ N</div><div id="mapAttribution" class="map-attribution" hidden>© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a> · <a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener noreferrer">Report issue</a></div></div>
+<div class="map-legend"><span><i style="background:#5edb9c"></i>Below 5k ft</span><span><i style="background:#a5e65b"></i>5–10k ft</span><span><i style="background:#ffe16c"></i>10–15k ft</span><span><i style="background:#ffb84d"></i>15–20k ft</span><span><i style="background:#ff795b"></i>20–25k ft</span><span><i style="background:#f45da6"></i>25–30k ft</span><span><i style="background:#bfa0ff"></i>30–35k ft</span><span><i style="background:#849bff"></i>35–40k ft</span><span><i style="background:#56d9f4"></i>40k+ ft</span><span><i style="background:#aeb8ca"></i>Unknown altitude</span><span><i style="background:#3187df"></i>Receiver</span></div>
+<p id="mapRadarStatus" class="map-radar-status" role="status" hidden></p><p id="mapStatus" class="small" role="status">Waiting for aircraft positions…</p><p id="mapSelection" class="small map-selection">Select an aircraft to see its callsign and altitude.</p>
 </div></section>
 <section id="network" hidden>
 <div class="panel"><h2>Wi-Fi configuration</h2>
@@ -221,7 +222,7 @@ $('changeForm').addEventListener('submit',async e=>{
 document.querySelectorAll('nav button[data-tab]').forEach(button=>button.addEventListener('click',()=>{
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b===button));
   document.querySelectorAll('#app section').forEach(s=>s.hidden=s.id!==button.dataset.tab);
-  if(button.dataset.tab==='map'){clearAircraftMapSnapshot();refreshMapOrigin().then(()=>refreshAircraft());}
+  if(button.dataset.tab==='map'){clearAircraftMapSnapshot();refreshMapOrigin().then(()=>refreshAircraft());}else{clearMapRadar();}
 }));
 function fmt(v){return v===null||v===undefined?'—':String(v)}
 let beastEnabled=false, beastConfigured=false, beastSaving=false;
@@ -436,6 +437,9 @@ function aircraftViewVisible(){return authenticated&&(!$('map').hidden||(!$('das
 let mapPlanes=[],mapOrigin=null,mapCentered=false,mapSelected=null,mapZoom=8,mapLat=0,mapLon=0,mapTilesEnabled=true,mapOriginLoading=false;
 let mapTotal=0,mapTruncated=false,mapDrag=null,mapTileFailed=false,mapSession=0;
 const mapTileNodes=new Map();
+const mapRadarNodes=new Map();
+let mapRadarEnabled=true,mapRadarFrame=0;
+const MAP_RADAR_INTERVAL=300000;
 const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
 function mapPositionValid(p){return p&&Number.isFinite(p.latitude)&&Number.isFinite(p.longitude)&&Math.abs(p.latitude)<=90&&Math.abs(p.longitude)<=180;}
 function mapProject(lat,lon,z){
@@ -448,11 +452,54 @@ function mapUnproject(x,y,z){
 }
 function mapSetCenter(p){mapLat=p.latitude;mapLon=p.longitude;mapCentered=true;}
 function clearAircraftMapSnapshot(){mapPlanes=[];mapTotal=0;mapTruncated=false;mapSelected=null;$('mapMarkers').replaceChildren();$('mapSelection').textContent='Select an aircraft to see its callsign and altitude.';$('mapStatus').textContent='Waiting for aircraft positions…';}
-function resetAircraftMap(){++mapSession;clearAircraftMapSnapshot();mapOrigin=null;mapCentered=false;mapZoom=8;mapTilesEnabled=true;mapTileFailed=false;mapDrag=null;clearMapTiles();$('mapViewport').classList.remove('dragging');$('mapTilesToggle').textContent='Hide street map';$('mapTilesToggle').setAttribute('aria-pressed','true');$('mapCenter').disabled=true;}
+function resetAircraftMap(){++mapSession;clearAircraftMapSnapshot();mapOrigin=null;mapCentered=false;mapZoom=8;mapTilesEnabled=true;mapTileFailed=false;mapDrag=null;clearMapTiles();clearMapRadar();mapRadarEnabled=true;$('mapRadarToggle').textContent='Hide radar';$('mapRadarToggle').setAttribute('aria-pressed','true');$('mapViewport').classList.remove('dragging');$('mapTilesToggle').textContent='Hide street map';$('mapTilesToggle').setAttribute('aria-pressed','true');$('mapCenter').disabled=true;}
 function clearMapTiles(){
  for(const tile of mapTileNodes.values())tile.remove();
  mapTileNodes.clear();
  $('mapAttribution').hidden=true;
+}
+function clearMapRadar(){
+ for(const img of mapRadarNodes.values())img.remove();
+ mapRadarNodes.clear();mapRadarFrame=0;$('mapRadarStatus').hidden=true;
+}
+function updateMapRadarStatus(){
+ if(!mapRadarEnabled||!authenticated||$('map').hidden)return;
+ const nodes=[...mapRadarNodes.values()];
+ const loaded=nodes.filter(img=>img.dataset.state==='loaded').length;
+ const failed=nodes.filter(img=>img.dataset.state==='failed').length;
+ const stamp=new Date(mapRadarFrame).toISOString().slice(11,16)+' UTC';
+ const status=$('mapRadarStatus');status.hidden=false;
+ status.textContent='NEXRAD · Iowa Environmental Mesonet · requested '+stamp+
+ (failed?' · '+failed+' tile(s) unavailable':loaded===nodes.length&&loaded?' · imagery loaded':' · loading')+
+ ' · Source observation time not verified; not for navigation.';
+}
+function renderMapRadar(left,top,w,h){
+ if(!mapRadarEnabled){clearMapRadar();return;}
+ const frame=Math.floor(Date.now()/MAP_RADAR_INTERVAL)*MAP_RADAR_INTERVAL;
+ if(mapRadarFrame!==frame&&!mapDrag){clearMapRadar();mapRadarFrame=frame;}
+ if(!mapRadarFrame)return;
+ const limit=2**mapZoom,needed=new Set();
+ for(let ty=Math.floor(top/256);ty<=Math.floor((top+h-1)/256);ty++){
+  if(ty<0||ty>=limit)continue;
+  for(let tx=Math.floor(left/256);tx<=Math.floor((left+w-1)/256);tx++){
+   const key=mapZoom+'/'+tx+'/'+ty;needed.add(key);
+   let img=mapRadarNodes.get(key);
+   if(!img&&mapDrag)continue;
+   if(!img){
+    img=document.createElement('img');img.className='map-radar-tile';img.alt='';img.draggable=false;
+    img.referrerPolicy='no-referrer';img.dataset.state='loading';
+    img.onload=()=>{if(img.isConnected){img.dataset.state='loaded';updateMapRadarStatus();}};
+    img.onerror=()=>{if(img.isConnected){img.dataset.state='failed';img.hidden=true;updateMapRadarStatus();}};
+    const wrapped=((tx%limit)+limit)%limit;
+    // IEM TMS uses a south-origin row index, unlike the street layer's XYZ rows.
+    mapRadarNodes.set(key,img);$('mapRadarLayer').append(img);
+    img.src='https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q/'+mapZoom+'/'+wrapped+'/'+(limit-1-ty)+'.png?frame='+mapRadarFrame;
+   }
+   img.style.left=(tx*256-left)+'px';img.style.top=(ty*256-top)+'px';
+  }
+ }
+ for(const [key,img] of mapRadarNodes)if(!needed.has(key)){img.remove();mapRadarNodes.delete(key);}
+ updateMapRadarStatus();
 }
 function renderMapTiles(left,top,w,h){
  if(!mapTilesEnabled){clearMapTiles();return;}
@@ -477,7 +524,8 @@ function renderMapTiles(left,top,w,h){
  for(const [key,img] of mapTileNodes)if(!mapDrag&&!needed.has(key)){img.remove();mapTileNodes.delete(key);}
  $('mapAttribution').hidden=false;
 }
-function mapAltitudeColor(alt){return !Number.isFinite(alt)?'#aeb8ca':alt<5000?'#5edb9c':alt<15000?'#ffe16c':alt<30000?'#ffad5c':'#bfa0ff';}
+const mapAltitudeColors=["#5edb9c","#a5e65b","#ffe16c","#ffb84d","#ff795b","#f45da6","#bfa0ff","#849bff","#56d9f4"];
+function mapAltitudeColor(alt){return Number.isFinite(alt)?mapAltitudeColors[clamp(Math.floor(alt/5000),0,8)]:'#aeb8ca';}
 function mapAircraftLabel(p){return (p.callsign||'').trim()||p.icao||'Aircraft';}
 function mapAircraftDescription(p){return mapAircraftLabel(p)+' · '+(Number.isFinite(p.altitude_ft)?p.altitude_ft.toLocaleString()+' ft':'Altitude unknown')+(Number.isFinite(p.speed_kt)?' · '+p.speed_kt+' kt':'')+(Number.isFinite(p.range_nm)&&p.range_nm>=0?' · '+p.range_nm.toFixed(1)+' NM':'');}
 function renderAircraftMap(){
@@ -488,6 +536,7 @@ function renderAircraftMap(){
  if(!mapCentered){const p=mapOrigin||mapPlanes[0];if(p)mapSetCenter(p);else return;}
  const size=256*2**mapZoom,c=mapProject(mapLat,mapLon,mapZoom),left=c.x-w/2,top=c.y-h/2;
  renderMapTiles(left,top,w,h);
+ renderMapRadar(left,top,w,h);
  const layer=$('mapMarkers');layer.replaceChildren();
  const pixel=p=>{const q=mapProject(p.latitude,p.longitude,mapZoom);return {x:((q.x-c.x+size/2)%size+size)%size-size/2+w/2,y:q.y-top};};
  const inside=q=>q.x>=-20&&q.x<=w+20&&q.y>=-20&&q.y<=h+20;
@@ -536,6 +585,13 @@ $('mapCenter').addEventListener('click',()=>{if(mapOrigin){mapSetCenter(mapOrigi
 $('mapTilesToggle').addEventListener('click',()=>{
  mapTilesEnabled=!mapTilesEnabled;mapTileFailed=false;
  $('mapTilesToggle').textContent=mapTilesEnabled?'Hide street map':'Show street map';$('mapTilesToggle').setAttribute('aria-pressed',String(mapTilesEnabled));renderAircraftMap();
+});
+$('mapRadarToggle').addEventListener('click',()=>{
+ mapRadarEnabled=!mapRadarEnabled;
+ $('mapRadarToggle').textContent=mapRadarEnabled?'Hide radar':'Show radar';
+ $('mapRadarToggle').setAttribute('aria-pressed',String(mapRadarEnabled));
+ if(!mapRadarEnabled)clearMapRadar();
+ renderAircraftMap();
 });
 const mapViewport=$('mapViewport');
 mapViewport.addEventListener('pointerdown',e=>{
