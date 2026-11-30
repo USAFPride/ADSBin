@@ -479,7 +479,7 @@ function renderMapTiles(left,top,w,h){
 }
 function mapAltitudeColor(alt){return !Number.isFinite(alt)?'#aeb8ca':alt<5000?'#5edb9c':alt<15000?'#ffe16c':alt<30000?'#ffad5c':'#bfa0ff';}
 function mapAircraftLabel(p){return (p.callsign||'').trim()||p.icao||'Aircraft';}
-function mapAircraftDescription(p){return mapAircraftLabel(p)+' · '+(Number.isFinite(p.altitude_ft)?p.altitude_ft.toLocaleString()+' ft':'Altitude unknown')+(Number.isFinite(p.speed_kt)?' · '+p.speed_kt+' kt':'');}
+function mapAircraftDescription(p){return mapAircraftLabel(p)+' · '+(Number.isFinite(p.altitude_ft)?p.altitude_ft.toLocaleString()+' ft':'Altitude unknown')+(Number.isFinite(p.speed_kt)?' · '+p.speed_kt+' kt':'')+(Number.isFinite(p.range_nm)&&p.range_nm>=0?' · '+p.range_nm.toFixed(1)+' NM':' · Range unavailable');}
 function renderAircraftMap(){
  if($('map').hidden||!authenticated)return;
  const view=$('mapViewport'),w=view.clientWidth,h=view.clientHeight;
