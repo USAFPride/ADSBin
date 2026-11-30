@@ -196,7 +196,7 @@ static bool collect_aircraft(const traffic_target_t *target, void *ctx)
 }
 static esp_err_t aircraft_get(httpd_req_t *req)
 {
-    if(!web_auth_require(req))return ESP_OK;
+    if(!web_auth_public_read(req))return ESP_OK;
     if(!s_traffic)return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"Traffic unavailable");
     web_aircraft_list_t *list=calloc(1,sizeof(*list));
     if(!list)return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"Out of memory");
@@ -294,6 +294,29 @@ static void antenna_update_reference_altitude(void)
     if(ownship_update(&ref)==ESP_OK && s_traffic)
         (void)traffic_set_ownship(s_traffic,&ref);
 }
+// Read-only map origin; never expose antenna elevation, settings or MLAT status.
+static esp_err_t map_receiver_get(httpd_req_t *req)
+{
+    if(!web_auth_public_read(req))return ESP_OK;
+    ownship_ref_t ref={0};
+    (void)ownship_get(&ref);
+    cJSON *root=cJSON_CreateObject();
+    if(!root)return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"Out of memory");
+    cJSON_AddBoolToObject(root,"position_valid",ref.valid);
+    if(ref.valid){
+        cJSON_AddNumberToObject(root,"latitude",ref.lat_deg);
+        cJSON_AddNumberToObject(root,"longitude",ref.lon_deg);
+    }
+    char *json=cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if(!json)return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"Out of memory");
+    httpd_resp_set_type(req,"application/json; charset=utf-8");
+    httpd_resp_set_hdr(req,"Cache-Control","no-store");
+    esp_err_t result=httpd_resp_sendstr(req,json);
+    free(json);
+    return result;
+}
+
 static esp_err_t antenna_get(httpd_req_t *req)
 {
     if(!web_auth_require(req))return ESP_OK;
@@ -423,7 +446,7 @@ esp_err_t web_ui_start(size_t (*aircraft_count)(void), traffic_handle_t traffic)
     config.stack_size = 12288;
     /* traffic_iterate/traffic_set_ownship are Core-1-only by contract. */
     config.core_id = 1;
-    config.max_uri_handlers = 21;
+    config.max_uri_handlers = 22;
     config.recv_wait_timeout = 5;
     config.send_wait_timeout = 5;
     config.lru_purge_enable = true;
@@ -435,12 +458,14 @@ esp_err_t web_ui_start(size_t (*aircraft_count)(void), traffic_handle_t traffic)
     const httpd_uri_t root = {.uri="/", .method=HTTP_GET, .handler=page_get};
     const httpd_uri_t api = {.uri="/api/status", .method=HTTP_GET, .handler=web_ui_status_get};
     const httpd_uri_t aircraft = {.uri="/api/aircraft", .method=HTTP_GET, .handler=aircraft_get};
+    const httpd_uri_t map_receiver = {.uri="/api/map/receiver", .method=HTTP_GET, .handler=map_receiver_get};
     const httpd_uri_t antenna_read = {.uri="/api/antenna", .method=HTTP_GET, .handler=antenna_get};
     const httpd_uri_t antenna_write = {.uri="/api/antenna", .method=HTTP_POST, .handler=antenna_post};
     const httpd_uri_t mlat_write = {.uri="/api/mlat", .method=HTTP_POST, .handler=mlat_post};
     err = httpd_register_uri_handler(s_server, &root);
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &api);
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &aircraft);
+    if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &map_receiver);
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &antenna_read);
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &antenna_write);
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &mlat_write);
