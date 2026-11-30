@@ -79,7 +79,7 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 </section>
 <div id="privateMapHome" hidden></div><section id="map" hidden>
 <div class="panel"><h2 id="mapTitle">Live aircraft map</h2>
-<div class="map-toolbar"><button id="mapZoomIn" type="button" aria-label="Zoom in">+</button><button id="mapZoomOut" type="button" aria-label="Zoom out">−</button><button id="mapCenter" type="button">Center receiver</button><button id="mapTilesToggle" type="button" title="Street tiles load directly from OpenStreetMap and disclose the viewed region and browser origin. Select to disable." aria-pressed="true">Hide street map</button><button id="mapRadarToggle" type="button" title="Radar imagery is downloaded directly from Iowa Environmental Mesonet and discloses the viewed region. Not for flight planning." aria-pressed="true">Hide radar</button></div>
+<div class="map-toolbar"><button id="mapZoomIn" type="button" aria-label="Zoom in">+</button><button id="mapZoomOut" type="button" aria-label="Zoom out">−</button><button id="mapCenter" type="button">Center receiver</button><button id="mapRingsToggle" type="button" aria-pressed="true">Hide range rings</button><button id="mapRadarToggle" type="button" title="Radar imagery is downloaded directly from Iowa Environmental Mesonet and discloses the viewed region. Not for flight planning." aria-pressed="true">Hide radar</button></div>
 <div id="mapViewport" class="map-viewport" aria-label="Live aircraft positions"><div id="mapTileLayer" class="map-layer" aria-hidden="true"></div><div id="mapRadarLayer" class="map-layer" aria-hidden="true"></div><svg id="mapRangeRings" class="map-range-rings" aria-hidden="true"></svg><div id="mapMarkers" class="map-layer"></div><div class="map-north">↑ N</div><div id="mapAttribution" class="map-attribution" hidden>© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a> · <a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener noreferrer">Report issue</a></div></div>
 <div id="mapAircraftLegend" class="map-legend"><span><i style="background:#5edb9c"></i>Below 5k ft</span><span><i style="background:#a5e65b"></i>5–10k ft</span><span><i style="background:#ffe16c"></i>10–15k ft</span><span><i style="background:#ffb84d"></i>15–20k ft</span><span><i style="background:#ff795b"></i>20–25k ft</span><span><i style="background:#f45da6"></i>25–30k ft</span><span><i style="background:#bfa0ff"></i>30–35k ft</span><span><i style="background:#849bff"></i>35–40k ft</span><span><i style="background:#56d9f4"></i>40k+ ft</span><span><i style="background:#aeb8ca"></i>Unknown altitude</span><span><i style="background:#3187df"></i>Receiver</span></div>
 <p id="mapRadarStatus" class="map-radar-status" role="status" hidden></p><p id="mapStatus" class="small" role="status">Waiting for aircraft positions…</p><p id="mapSelection" class="small map-selection">Select an aircraft to see its callsign and altitude.</p>
@@ -463,7 +463,7 @@ $('saveAntenna').addEventListener('click',async()=>{
 let aircraftRefreshing=false;
 function aircraftViewVisible(){return mapViewVisible()||(authenticated&&!$('app').hidden&&!$('dashboard').hidden&&$('trackedAircraftPanel').open);}
 // Browser-only Web Mercator map. No positions or tracks are stored on the ESP.
-let mapPlanes=[],mapOrigin=null,mapCentered=false,mapSelected=null,mapZoom=8,mapLat=0,mapLon=0,mapTilesEnabled=true,mapOriginLoading=false;
+let mapPlanes=[],mapOrigin=null,mapCentered=false,mapSelected=null,mapZoom=8,mapLat=0,mapLon=0,mapRingsEnabled=true,mapOriginLoading=false;
 let mapTotal=0,mapTruncated=false,mapDrag=null,mapTileFailed=false,mapSession=0;
 const mapTileNodes=new Map();
 const mapRadarNodes=new Map();
@@ -481,7 +481,7 @@ function mapUnproject(x,y,z){
 }
 function mapSetCenter(p){mapLat=p.latitude;mapLon=p.longitude;mapCentered=true;}
 function clearAircraftMapSnapshot(){mapPlanes=[];mapTotal=0;mapTruncated=false;mapSelected=null;$('mapMarkers').replaceChildren();$('mapSelection').textContent='Select an aircraft to see its callsign and altitude.';$('mapStatus').textContent='Waiting for aircraft positions…';}
-function resetAircraftMap(){$('mapRangeRings').replaceChildren();++mapSession;clearAircraftMapSnapshot();mapOrigin=null;mapCentered=false;mapZoom=8;mapTilesEnabled=true;mapTileFailed=false;mapDrag=null;clearMapTiles();clearMapRadar();mapRadarEnabled=true;$('mapRadarToggle').textContent='Hide radar';$('mapRadarToggle').setAttribute('aria-pressed','true');$('mapViewport').classList.remove('dragging');$('mapTilesToggle').textContent='Hide street map';$('mapTilesToggle').setAttribute('aria-pressed','true');$('mapCenter').disabled=true;}
+function resetAircraftMap(){$('mapRangeRings').replaceChildren();++mapSession;clearAircraftMapSnapshot();mapOrigin=null;mapCentered=false;mapZoom=8;mapRingsEnabled=true;mapTileFailed=false;mapDrag=null;clearMapTiles();clearMapRadar();mapRadarEnabled=true;$('mapRadarToggle').textContent='Hide radar';$('mapRadarToggle').setAttribute('aria-pressed','true');$('mapViewport').classList.remove('dragging');$('mapRingsToggle').textContent='Hide range rings';$('mapRingsToggle').setAttribute('aria-pressed','true');$('mapCenter').disabled=true;}
 function clearMapTiles(){
  for(const tile of mapTileNodes.values())tile.remove();
  mapTileNodes.clear();
@@ -531,7 +531,6 @@ function renderMapRadar(left,top,w,h){
  updateMapRadarStatus();
 }
 function renderMapTiles(left,top,w,h){
- if(!mapTilesEnabled){clearMapTiles();return;}
  const limit=2**mapZoom,needed=new Set();
  for(let ty=Math.floor(top/256);ty<=Math.floor((top+h-1)/256);ty++){
   if(ty<0||ty>=limit)continue;
@@ -568,7 +567,7 @@ function mapRangeDestination(origin,radiusNm,bearing){
 }
 function renderMapRangeRings(w,h,pixel,worldSize){
  const svg=$('mapRangeRings');svg.replaceChildren();
- if(!mapPositionValid(mapOrigin))return;
+ if(!mapRingsEnabled||!mapPositionValid(mapOrigin))return;
  svg.setAttribute('viewBox','0 0 '+w+' '+h);
  const ns='http://www.w3.org/2000/svg',center=pixel(mapOrigin);
  const labels=[];
@@ -620,7 +619,7 @@ function renderAircraftMap(){
  const selected=mapPlanes.find(p=>p.icao===mapSelected);
  if(selected)$('mapSelection').textContent=mapAircraftDescription(selected);
  else if(mapSelected){mapSelected=null;$('mapSelection').textContent='';}
- $('mapStatus').textContent=shown+' visible · '+mapPlanes.length+' with positions · '+mapTotal+' tracked'+(mapTruncated?' (API snapshot limited)':'')+(mapTileFailed&&mapTilesEnabled?' · Some street tiles unavailable':'');
+ $('mapStatus').textContent=shown+' visible · '+mapPlanes.length+' with positions · '+mapTotal+' tracked'+(mapTruncated?' (API snapshot limited)':'')+(mapTileFailed?' · Some street tiles unavailable':'');
  $('mapCenter').disabled=!mapOrigin;
  $('mapZoomIn').disabled=mapZoom>=12;$('mapZoomOut').disabled=mapZoom<=4;
 }
@@ -659,9 +658,11 @@ async function refreshPublicMap(initial){
 function mapZoomBy(delta){mapZoom=clamp(mapZoom+delta,4,12);renderAircraftMap();}
 $('mapZoomIn').addEventListener('click',()=>mapZoomBy(1));$('mapZoomOut').addEventListener('click',()=>mapZoomBy(-1));
 $('mapCenter').addEventListener('click',()=>{if(mapOrigin){mapSetCenter(mapOrigin);mapZoom=8;renderAircraftMap();}});
-$('mapTilesToggle').addEventListener('click',()=>{
- mapTilesEnabled=!mapTilesEnabled;mapTileFailed=false;
- $('mapTilesToggle').textContent=mapTilesEnabled?'Hide street map':'Show street map';$('mapTilesToggle').setAttribute('aria-pressed',String(mapTilesEnabled));renderAircraftMap();
+$('mapRingsToggle').addEventListener('click',()=>{
+ mapRingsEnabled=!mapRingsEnabled;
+ $('mapRingsToggle').textContent=mapRingsEnabled?'Hide range rings':'Show range rings';$('mapRingsToggle').setAttribute('aria-pressed',String(mapRingsEnabled));
+ if(!mapRingsEnabled)$('mapRangeRings').replaceChildren();
+ renderAircraftMap();
 });
 $('mapRadarToggle').addEventListener('click',()=>{
  mapRadarEnabled=!mapRadarEnabled;
