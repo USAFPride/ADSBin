@@ -22,3 +22,11 @@ typedef struct {
     int last_socket_error;
 } remote_beast_stats_t;
 void remote_beast_get_stats(remote_beast_stats_t *out);
+
+/* Local Beast timestamp policy, not remote MLAT synchronization status.
+ * The build flag remains a capability gate. Existing capable installations
+ * default to enabled until a runtime preference is saved. */
+bool remote_beast_mlat_supported(void);
+bool remote_beast_mlat_enabled(void);
+/* Called from the authenticated HTTP task; persists before publishing state. */
+esp_err_t remote_beast_set_mlat_enabled(bool enabled);
