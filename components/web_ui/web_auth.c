@@ -83,13 +83,8 @@ static bool on_interface(const char *key,uint32_t peer,uint32_t local) {
      * First-time provisioning is still limited to the AP subnet.
      * This is a source-address policy, not a substitute for a WAN firewall. */
     bool match=info.ip.addr==local && private_ip(peer) && private_ip(local) && peer!=local;
-    if(!match) {
-        char ip[INET_ADDRSTRLEN]={0},mask[INET_ADDRSTRLEN]={0},gw[INET_ADDRSTRLEN]={0};
-        inet_ntop(AF_INET,&info.ip.addr,ip,sizeof(ip));
-        inet_ntop(AF_INET,&info.netmask.addr,mask,sizeof(mask));
-        inet_ntop(AF_INET,&info.gw.addr,gw,sizeof(gw));
-        ESP_LOGW("web_auth","Interface %s up=%d ip=%s mask=%s gateway=%s mismatch",key,esp_netif_is_netif_up(n),ip,mask,gw);
-    }
+    /* A mismatch is expected when checking AP before STA. Log only actual
+     * management rejection in web_auth_local, not intermediate candidates. */
     return match;
 }
 bool web_auth_local(httpd_req_t *r,bool ap_only) {

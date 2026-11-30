@@ -65,10 +65,27 @@ esp_err_t web_ui_status_get(httpd_req_t *req)
     wifi_station_get_snapshot(&station);
     remote_beast_stats_t beast = {0};
     remote_beast_get_stats(&beast);
-    char out[1100];
+#if defined(CONFIG_ADSBIN_MLAT_EXPERIMENTAL) && CONFIG_ADSBIN_MLAT_EXPERIMENTAL
+    const char *mlat_timestamps_enabled = "true";
+#else
+    const char *mlat_timestamps_enabled = "false";
+#endif
+    traffic_stats_t traffic = {0};
+    bool traffic_ok = s_traffic && traffic_get_stats(s_traffic, &traffic) == ESP_OK;
+    char messages_json[24], range_json[32];
+    if (traffic_ok) snprintf(messages_json, sizeof(messages_json), "%llu",
+        (unsigned long long)(traffic.total_new + traffic.total_updated));
+    else strcpy(messages_json, "null");
+    if (traffic_ok && traffic.peak_range_valid)
+        snprintf(range_json, sizeof(range_json), "%.1f", (double)traffic.peak_range_nm);
+    else strcpy(range_json, "null");
+    char out[1600];
     int n = snprintf(out, sizeof(out),
        "{\"uptime_s\":%llu,\"aircraft\":%u,\"sample_sps\":%lu,"
+       "\"uptime_ms\":%llu,\"accepted_messages\":%s,\"peak_range_nm\":%s,"
        "\"usb_present\":%s,\"streaming\":%s,"
+       "\"configured_freq_hz\":%lu,\"pll_lo_hz\":%lu,\"pll_locked\":%s,"
+       "\"mlat_timestamps_enabled\":%s,"
        "\"usb_drops\":%llu,\"dsp_drops\":%llu,"
        "\"usb_stalls\":%lu,\"usb_resets\":%lu,"
        "\"usb_bytes\":%llu,\"usb_urbs\":%llu,"
@@ -83,8 +100,14 @@ esp_err_t web_ui_status_get(httpd_req_t *req)
        (unsigned long long)(esp_timer_get_time() / 1000000),
        (unsigned)(s_aircraft_count ? s_aircraft_count() : 0u),
        (unsigned long)usb.measured_sps,
+       (unsigned long long)(esp_timer_get_time() / 1000),
+       messages_json, range_json,
        present ? "true" : "false",
        receiver.streaming ? "true" : "false",
+       (unsigned long)receiver.configured_freq_hz,
+       (unsigned long)receiver.pll_lo_hz,
+       receiver.pll_lock_known ? (receiver.pll_locked ? "true" : "false") : "null",
+       mlat_timestamps_enabled,
        (unsigned long long)usb.overflow_drops,
        (unsigned long long)demod.iq_blocks_dropped,
        (unsigned long)usb.usb_stall_count,

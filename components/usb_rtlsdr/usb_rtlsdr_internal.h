@@ -297,7 +297,10 @@ typedef struct {
     int              index;         /**< This slot's index (0 or 1) for events. */
 
     /* ---- resolved stream config (post-defaults), PER device ---- */
-    uint32_t center_freq_hz;        /**< Current tuned centre frequency.        */
+    uint32_t center_freq_hz;        /**< Requested centre frequency.           */
+    uint32_t pll_lo_hz;
+    bool pll_lock_known;
+    bool pll_locked;
     uint32_t sample_rate_sps;       /**< Current sample rate.                   */
     usb_rtlsdr_gain_mode_t gain_mode;
     int      gain_tenth_db;         /**< Requested fixed gain (tenths of dB).   */
