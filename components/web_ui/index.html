@@ -39,10 +39,11 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 </style>
 </head>
 <body>
-<header><div><div class="logo">ADSBin <span style="color:#59a9ff">/</span> Receiver</div><div class="sub">ESP32-P4 · Remote ADS-B receiver</div></div><span id="state" class="state">Connecting…</span></header>
+<header><div><div class="logo">ADSBin <span style="color:#59a9ff">/</span> Receiver</div><div class="sub">ESP32-P4 · Remote ADS-B receiver</div></div><span id="state" class="state" hidden>Connecting…</span><button id="landingLogin" type="button" class="primary" hidden>Login</button></header>
 <main>
 <div id="authGate" class="panel" style="max-width:520px;margin:24px auto" hidden>
 <h2 id="authTitle">ADSBin login</h2><p id="authHelp" class="small"></p><form id="authForm"><label for="authPass">Device password</label><input id="authPass" type="password" required autocomplete="current-password"><div id="authConfirmRow" hidden style="margin-top:14px"><label for="authConfirm">Confirm device password</label><input id="authConfirm" type="password" autocomplete="new-password"></div><p class="small" id="authMessage" role="status"></p><button class="primary" id="authSubmit">Login</button></form></div>
+<div id="publicRadar" hidden></div>
 <div id="app" hidden>
 <nav aria-label="Sections">
 <button class="active" data-tab="dashboard">Dashboard</button><button data-tab="map">Map</button><button data-tab="network">Network</button><button data-tab="vpn">VPN</button><button data-tab="receiver">Receiver</button><button data-tab="security">Security</button><button data-tab="system">System</button><button id="logout" type="button">Logout</button>
@@ -76,11 +77,11 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 </div>
 </details>
 </section>
-<section id="map" hidden>
-<div class="panel"><h2>Live aircraft map</h2>
-<div class="map-toolbar"><button id="mapZoomIn" type="button" aria-label="Zoom in">+</button><button id="mapZoomOut" type="button" aria-label="Zoom out">−</button><button id="mapCenter" type="button">Center receiver</button><button id="mapTilesToggle" type="button" title="Street tiles load directly from OpenStreetMap and disclose the viewed region and browser origin. Select to disable." aria-pressed="true">Hide street map</button><button id="mapRadarToggle" type="button" title="Radar imagery is downloaded directly from Iowa Environmental Mesonet and discloses the viewed region. Not for flight planning." aria-pressed="true">Hide radar</button></div>
+<div id="privateMapHome" hidden></div><section id="map" hidden>
+<div class="panel"><h2 id="mapTitle">Live aircraft map</h2>
+<div class="map-toolbar"><button id="mapZoomIn" type="button" aria-label="Zoom in">+</button><button id="mapZoomOut" type="button" aria-label="Zoom out">−</button><button id="mapCenter" type="button">Center receiver</button><button id="mapRingsToggle" type="button" aria-pressed="true">Hide range rings</button><button id="mapRadarToggle" type="button" title="Radar imagery is downloaded directly from Iowa Environmental Mesonet and discloses the viewed region. Not for flight planning." aria-pressed="true">Hide radar</button></div>
 <div id="mapViewport" class="map-viewport" aria-label="Live aircraft positions"><div id="mapTileLayer" class="map-layer" aria-hidden="true"></div><div id="mapRadarLayer" class="map-layer" aria-hidden="true"></div><svg id="mapRangeRings" class="map-range-rings" aria-hidden="true"></svg><div id="mapMarkers" class="map-layer"></div><div class="map-north">↑ N</div><div id="mapAttribution" class="map-attribution" hidden>© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a> · <a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener noreferrer">Report issue</a></div></div>
-<div class="map-legend"><span><i style="background:#5edb9c"></i>Below 5k ft</span><span><i style="background:#a5e65b"></i>5–10k ft</span><span><i style="background:#ffe16c"></i>10–15k ft</span><span><i style="background:#ffb84d"></i>15–20k ft</span><span><i style="background:#ff795b"></i>20–25k ft</span><span><i style="background:#f45da6"></i>25–30k ft</span><span><i style="background:#bfa0ff"></i>30–35k ft</span><span><i style="background:#849bff"></i>35–40k ft</span><span><i style="background:#56d9f4"></i>40k+ ft</span><span><i style="background:#aeb8ca"></i>Unknown altitude</span><span><i style="background:#3187df"></i>Receiver</span></div>
+<div id="mapAircraftLegend" class="map-legend"><span><i style="background:#5edb9c"></i>Below 5k ft</span><span><i style="background:#a5e65b"></i>5–10k ft</span><span><i style="background:#ffe16c"></i>10–15k ft</span><span><i style="background:#ffb84d"></i>15–20k ft</span><span><i style="background:#ff795b"></i>20–25k ft</span><span><i style="background:#f45da6"></i>25–30k ft</span><span><i style="background:#bfa0ff"></i>30–35k ft</span><span><i style="background:#849bff"></i>35–40k ft</span><span><i style="background:#56d9f4"></i>40k+ ft</span><span><i style="background:#aeb8ca"></i>Unknown altitude</span><span><i style="background:#3187df"></i>Receiver</span></div>
 <p id="mapRadarStatus" class="map-radar-status" role="status" hidden></p><p id="mapStatus" class="small" role="status">Waiting for aircraft positions…</p><p id="mapSelection" class="small map-selection">Select an aircraft to see its callsign and altitude.</p>
 </div></section>
 <section id="network" hidden>
@@ -159,7 +160,27 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 </main>
 <script>
 const $=id=>document.getElementById(id);
-let authenticated=false, setupMode=false, polling=null;
+let authenticated=false, setupMode=false, polling=null, publicRadarPolling=null;
+const PUBLIC_RADAR_CENTER={latitude:39,longitude:-98};
+function stopPublicRadar(){if(publicRadarPolling!==null){clearInterval(publicRadarPolling);publicRadarPolling=null;}}
+function showPublicRadar(){
+ stopPublicRadar();resetAircraftMap();
+ $('authGate').hidden=true;$('app').hidden=true;$('state').hidden=true;
+ $('landingLogin').hidden=false;$('landingLogin').textContent=setupMode?'Initialize':'Login';
+ $('publicRadar').append($('map'));$('publicRadar').hidden=false;$('map').hidden=false;
+ $('mapTitle').textContent='Live aircraft map';$('mapAircraftLegend').hidden=false;$('mapSelection').hidden=false;$('mapStatus').hidden=false;
+ $('mapCenter').textContent='Center receiver';mapZoom=8;
+ refreshPublicMap(true);
+ publicRadarPolling=setInterval(()=>{if(!document.hidden)refreshPublicMap(false);},3000);
+}
+$('landingLogin').addEventListener('click',()=>{
+ if(authenticated)return;
+ const opening=$('authGate').hidden;
+ $('authGate').hidden=!opening;
+ $('landingLogin').textContent=opening?'Cancel':setupMode?'Initialize':'Login';
+ if(opening){$('authGate').scrollIntoView({block:'nearest'});$('authPass').focus();}
+ else{$('authPass').value='';$('authConfirm').value='';}
+});
 function showAuth(configured,msg='') {
  authenticated=false;
  resetAircraftMap();
@@ -174,9 +195,16 @@ function showAuth(configured,msg='') {
  $('authSubmit').textContent=setupMode?'Initialize device':'Login';
  $('authMessage').textContent=msg;
  $('authPass').value='';$('authConfirm').value='';
+ showPublicRadar();
+ if(!configured||msg){$('authGate').hidden=false;$('landingLogin').textContent='Cancel';}
 }
 function showApp(){
- authenticated=true;$('authGate').hidden=true;$('app').hidden=false;
+ stopPublicRadar();resetAircraftMap();
+ $('publicRadar').hidden=true;$('privateMapHome').after($('map'));
+ $('map').hidden=true;$('mapTitle').textContent='Live aircraft map';$('mapAircraftLegend').hidden=false;$('mapSelection').hidden=false;$('mapStatus').hidden=false;$('mapCenter').textContent='Center receiver';
+ $('app').querySelectorAll('section').forEach(s=>s.hidden=s.id!=='dashboard');
+ document.querySelectorAll('nav button[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab==='dashboard'));
+ authenticated=true;$('landingLogin').hidden=true;$('state').hidden=false;$('authGate').hidden=true;$('app').hidden=false;
  loadSettings();loadAntenna();refresh();
  if(!polling)polling=setInterval(refresh,3000);
 }
@@ -210,7 +238,7 @@ $('authForm').addEventListener('submit',async e=>{
  finally{$('authSubmit').disabled=false;}
 });
 $('logout').addEventListener('click',async()=>{
- try{await authPost('/api/auth/logout',{});showAuth(true,'Logged out.');}catch(e){showAuth(true,'Session ended; log in again.');}
+ try{await authPost('/api/auth/logout',{});location.reload();}catch(e){showAuth(true,'Logout could not be confirmed. Retry login or close this page.');}
 });
 $('changeForm').addEventListener('submit',async e=>{
  e.preventDefault();
@@ -428,14 +456,14 @@ $('saveAntenna').addEventListener('click',async()=>{
   const r=await fetch('/api/antenna',{method:'POST',headers:{'Content-Type':'application/json'},
    body:JSON.stringify({latitude:lat,longitude:lon,elevation_m:meters})});
   if(!r.ok)throw Error('HTTP '+r.status+' '+(await r.text()).slice(0,120));
-  $('antennaNotice').textContent='Antenna location saved. Aircraft range and bearing will update as positions arrive.';mapOrigin={latitude:lat,longitude:lon};mapCentered=false;refresh();
+  $('antennaNotice').textContent='Antenna location saved. Aircraft range and bearing will update as positions arrive.';if(authenticated){mapOrigin={latitude:lat,longitude:lon};mapCentered=false;refresh();}
  }catch(e){$('antennaNotice').textContent='Save failed: '+e.message;}
  finally{$('saveAntenna').disabled=false;}
 });
 let aircraftRefreshing=false;
-function aircraftViewVisible(){return authenticated&&(!$('map').hidden||(!$('dashboard').hidden&&$('trackedAircraftPanel').open));}
+function aircraftViewVisible(){return mapViewVisible()||(authenticated&&!$('app').hidden&&!$('dashboard').hidden&&$('trackedAircraftPanel').open);}
 // Browser-only Web Mercator map. No positions or tracks are stored on the ESP.
-let mapPlanes=[],mapOrigin=null,mapCentered=false,mapSelected=null,mapZoom=8,mapLat=0,mapLon=0,mapTilesEnabled=true,mapOriginLoading=false;
+let mapPlanes=[],mapOrigin=null,mapCentered=false,mapSelected=null,mapZoom=8,mapLat=0,mapLon=0,mapRingsEnabled=true,mapOriginLoading=false;
 let mapTotal=0,mapTruncated=false,mapDrag=null,mapTileFailed=false,mapSession=0;
 const mapTileNodes=new Map();
 const mapRadarNodes=new Map();
@@ -453,7 +481,7 @@ function mapUnproject(x,y,z){
 }
 function mapSetCenter(p){mapLat=p.latitude;mapLon=p.longitude;mapCentered=true;}
 function clearAircraftMapSnapshot(){mapPlanes=[];mapTotal=0;mapTruncated=false;mapSelected=null;$('mapMarkers').replaceChildren();$('mapSelection').textContent='Select an aircraft to see its callsign and altitude.';$('mapStatus').textContent='Waiting for aircraft positions…';}
-function resetAircraftMap(){$('mapRangeRings').replaceChildren();++mapSession;clearAircraftMapSnapshot();mapOrigin=null;mapCentered=false;mapZoom=8;mapTilesEnabled=true;mapTileFailed=false;mapDrag=null;clearMapTiles();clearMapRadar();mapRadarEnabled=true;$('mapRadarToggle').textContent='Hide radar';$('mapRadarToggle').setAttribute('aria-pressed','true');$('mapViewport').classList.remove('dragging');$('mapTilesToggle').textContent='Hide street map';$('mapTilesToggle').setAttribute('aria-pressed','true');$('mapCenter').disabled=true;}
+function resetAircraftMap(){$('mapRangeRings').replaceChildren();++mapSession;clearAircraftMapSnapshot();mapOrigin=null;mapCentered=false;mapZoom=8;mapRingsEnabled=true;mapTileFailed=false;mapDrag=null;clearMapTiles();clearMapRadar();mapRadarEnabled=true;$('mapRadarToggle').textContent='Hide radar';$('mapRadarToggle').setAttribute('aria-pressed','true');$('mapViewport').classList.remove('dragging');$('mapRingsToggle').textContent='Hide range rings';$('mapRingsToggle').setAttribute('aria-pressed','true');$('mapCenter').disabled=true;}
 function clearMapTiles(){
  for(const tile of mapTileNodes.values())tile.remove();
  mapTileNodes.clear();
@@ -464,7 +492,7 @@ function clearMapRadar(){
  mapRadarNodes.clear();mapRadarFrame=0;$('mapRadarStatus').hidden=true;
 }
 function updateMapRadarStatus(){
- if(!mapRadarEnabled||!authenticated||$('map').hidden)return;
+ if(!mapRadarEnabled||!mapViewVisible())return;
  const nodes=[...mapRadarNodes.values()];
  const loaded=nodes.filter(img=>img.dataset.state==='loaded').length;
  const failed=nodes.filter(img=>img.dataset.state==='failed').length;
@@ -503,7 +531,6 @@ function renderMapRadar(left,top,w,h){
  updateMapRadarStatus();
 }
 function renderMapTiles(left,top,w,h){
- if(!mapTilesEnabled){clearMapTiles();return;}
  const limit=2**mapZoom,needed=new Set();
  for(let ty=Math.floor(top/256);ty<=Math.floor((top+h-1)/256);ty++){
   if(ty<0||ty>=limit)continue;
@@ -513,7 +540,7 @@ function renderMapTiles(left,top,w,h){
    if(!img&&mapDrag)continue;
    if(!img){
     img=document.createElement('img');img.className='map-tile';img.alt='';img.draggable=false;
-    // Browser-only tiles while authenticated Map is visible. Browser caching is respected.
+    // Browser-only tiles while either map view is visible. Browser caching is respected.
     img.referrerPolicy='origin';img.onerror=()=>{if(!img.isConnected)return;mapTileFailed=true;img.hidden=true;};
     const wrapped=((tx%limit)+limit)%limit;
     img.src='https://tile.openstreetmap.org/'+mapZoom+'/'+wrapped+'/'+ty+'.png';
@@ -529,6 +556,7 @@ const mapAltitudeColors=["#5edb9c","#a5e65b","#ffe16c","#ffb84d","#ff795b","#f45
 function mapAltitudeColor(alt){return Number.isFinite(alt)?mapAltitudeColors[clamp(Math.floor(alt/5000),0,8)]:'#aeb8ca';}
 function mapAircraftLabel(p){return (p.callsign||'').trim()||p.icao||'Aircraft';}
 function mapAircraftDescription(p){return mapAircraftLabel(p)+' · '+(Number.isFinite(p.altitude_ft)?p.altitude_ft.toLocaleString()+' ft':'Altitude unknown')+(Number.isFinite(p.speed_kt)?' · '+p.speed_kt+' kt':'')+(Number.isFinite(p.range_nm)&&p.range_nm>=0?' · '+p.range_nm.toFixed(1)+' NM':'');}
+function mapViewVisible(){return !$('map').hidden&&(authenticated?!$('app').hidden:!$('publicRadar').hidden);}
 // Geographic destination on a spherical Earth; distance is radius in nautical miles.
 function mapRangeDestination(origin,radiusNm,bearing){
  const rad=Math.PI/180,phi=origin.latitude*rad,lon=origin.longitude*rad;
@@ -539,7 +567,7 @@ function mapRangeDestination(origin,radiusNm,bearing){
 }
 function renderMapRangeRings(w,h,pixel,worldSize){
  const svg=$('mapRangeRings');svg.replaceChildren();
- if(!mapPositionValid(mapOrigin))return;
+ if(!mapRingsEnabled||!mapPositionValid(mapOrigin))return;
  svg.setAttribute('viewBox','0 0 '+w+' '+h);
  const ns='http://www.w3.org/2000/svg',center=pixel(mapOrigin);
  const labels=[];
@@ -559,7 +587,7 @@ function renderMapRangeRings(w,h,pixel,worldSize){
  }
 }
 function renderAircraftMap(){
- if($('map').hidden||!authenticated)return;
+ if(!mapViewVisible())return;
  const view=$('mapViewport'),w=view.clientWidth,h=view.clientHeight;
  if(!w||!h)return;
  $('mapCenter').disabled=!mapOrigin;
@@ -568,6 +596,7 @@ function renderAircraftMap(){
  renderMapTiles(left,top,w,h);
  renderMapRadar(left,top,w,h);
  const layer=$('mapMarkers');layer.replaceChildren();
+ $('mapZoomIn').disabled=mapZoom>=12;$('mapZoomOut').disabled=mapZoom<=4;
  const pixel=p=>{const q=mapProject(p.latitude,p.longitude,mapZoom);return {x:((q.x-c.x+size/2)%size+size)%size-size/2+w/2,y:q.y-top};};
  renderMapRangeRings(w,h,pixel,size);
  const inside=q=>q.x>=-20&&q.x<=w+20&&q.y>=-20&&q.y<=h+20;
@@ -590,7 +619,7 @@ function renderAircraftMap(){
  const selected=mapPlanes.find(p=>p.icao===mapSelected);
  if(selected)$('mapSelection').textContent=mapAircraftDescription(selected);
  else if(mapSelected){mapSelected=null;$('mapSelection').textContent='';}
- $('mapStatus').textContent=shown+' visible · '+mapPlanes.length+' with positions · '+mapTotal+' tracked'+(mapTruncated?' (API snapshot limited)':'')+(mapTileFailed&&mapTilesEnabled?' · Some street tiles unavailable':'');
+ $('mapStatus').textContent=shown+' visible · '+mapPlanes.length+' with positions · '+mapTotal+' tracked'+(mapTruncated?' (API snapshot limited)':'')+(mapTileFailed?' · Some street tiles unavailable':'');
  $('mapCenter').disabled=!mapOrigin;
  $('mapZoomIn').disabled=mapZoom>=12;$('mapZoomOut').disabled=mapZoom<=4;
 }
@@ -603,19 +632,37 @@ async function refreshMapOrigin(){
  if(mapOriginLoading)return;mapOriginLoading=true;
  const session=mapSession;
  try{
-  const r=await fetch('/api/antenna',{cache:'no-store'});if(r.status===401){showAuth(true,'Session expired. Log in again.');return;}if(!r.ok)throw Error('HTTP '+r.status);
-  const p=await r.json();if(!authenticated||session!==mapSession)return;
+  const r=await fetch('/api/map/receiver',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);
+  const p=await r.json();if(session!==mapSession||!mapViewVisible())return;
   mapOrigin=p.position_valid&&mapPositionValid(p)?{latitude:p.latitude,longitude:p.longitude}:null;
   if(mapOrigin&&!mapCentered)mapSetCenter(mapOrigin);
  }catch(e){if(session===mapSession)mapOrigin=null;}
  finally{mapOriginLoading=false;renderAircraftMap();}
 }
+let publicOriginDue=0,publicMapBusy=false;
+async function refreshPublicMap(initial){
+ if(authenticated||!mapViewVisible()||publicMapBusy)return;
+ publicMapBusy=true;const session=mapSession;
+ try{
+  if(initial||Date.now()>=publicOriginDue||!mapCentered){
+   const previousOrigin=mapOrigin;
+   await refreshMapOrigin();
+   if(session!==mapSession||authenticated)return;
+   publicOriginDue=Date.now()+30000;
+   if(mapOrigin&&!previousOrigin){mapSetCenter(mapOrigin);mapZoom=8;}
+   else if(!mapCentered){mapSetCenter(PUBLIC_RADAR_CENTER);mapZoom=4;}
+  }
+  renderAircraftMap();await refreshAircraft();
+ }finally{publicMapBusy=false;}
+}
 function mapZoomBy(delta){mapZoom=clamp(mapZoom+delta,4,12);renderAircraftMap();}
 $('mapZoomIn').addEventListener('click',()=>mapZoomBy(1));$('mapZoomOut').addEventListener('click',()=>mapZoomBy(-1));
 $('mapCenter').addEventListener('click',()=>{if(mapOrigin){mapSetCenter(mapOrigin);mapZoom=8;renderAircraftMap();}});
-$('mapTilesToggle').addEventListener('click',()=>{
- mapTilesEnabled=!mapTilesEnabled;mapTileFailed=false;
- $('mapTilesToggle').textContent=mapTilesEnabled?'Hide street map':'Show street map';$('mapTilesToggle').setAttribute('aria-pressed',String(mapTilesEnabled));renderAircraftMap();
+$('mapRingsToggle').addEventListener('click',()=>{
+ mapRingsEnabled=!mapRingsEnabled;
+ $('mapRingsToggle').textContent=mapRingsEnabled?'Hide range rings':'Show range rings';$('mapRingsToggle').setAttribute('aria-pressed',String(mapRingsEnabled));
+ if(!mapRingsEnabled)$('mapRangeRings').replaceChildren();
+ renderAircraftMap();
 });
 $('mapRadarToggle').addEventListener('click',()=>{
  mapRadarEnabled=!mapRadarEnabled;
@@ -645,13 +692,14 @@ async function refreshAircraft(){
  const session=mapSession;
  try{
   const response=await fetch('/api/aircraft',{cache:'no-store'});
-  if(response.status===401){showAuth(true,'Session expired. Log in again.');return;}
+  if(response.status===401){if(authenticated)showAuth(true,'Session expired. Log in again.');else throw Error('Map access unavailable');return;}
   if(!response.ok)throw Error('HTTP '+response.status);
   const data=await response.json();
   const planes=Array.isArray(data.aircraft)?data.aircraft:[];
   planes.sort((a,b)=>(a.callsign||'').localeCompare(b.callsign||'')||a.icao.localeCompare(b.icao));
-  if(!authenticated||session!==mapSession)return;
-  if(!$('map').hidden){updateAircraftMap(planes,data);return;}
+  if(session!==mapSession)return;
+  if(mapViewVisible()){updateAircraftMap(planes,data);return;}
+  if(!authenticated)return;
   if($('dashboard').hidden||!$('trackedAircraftPanel').open)return;
   const tbody=$('aircraftList');
   tbody.replaceChildren();
@@ -680,7 +728,7 @@ async function refreshAircraft(){
     }
   }
   $('aircraftListState').textContent=data.truncated?'Showing first '+planes.length+' of '+data.total+' aircraft.':'';
- }catch(e){$('aircraftListState').textContent='Aircraft list unavailable: '+e.message;if(!$('map').hidden){clearAircraftMapSnapshot();$('mapStatus').textContent='Aircraft positions unavailable: '+e.message;}}
+ }catch(e){if(session===mapSession){$('aircraftListState').textContent='Aircraft list unavailable: '+e.message;if(mapViewVisible()){clearAircraftMapSnapshot();renderAircraftMap();$('mapStatus').textContent='Aircraft positions unavailable: '+e.message;}}}
  finally{aircraftRefreshing=false;}
 }
 
@@ -730,12 +778,14 @@ function dashboardUnavailable(){
  for(const id of ['aircraft','trackedAircraftCount','messageRate','maxRange','temp','tempF','uptime'])$(id).textContent='—';
 }
 async function refresh(){
- const revision=mlatRevision;
+ if(!authenticated)return;
+ const session=mapSession,revision=mlatRevision;
  try{
   const r=await fetch('/api/status',{cache:'no-store'});
   if(r.status===401){showAuth(true,'Session expired. Log in again.');return;}
   if(!r.ok)throw Error('HTTP '+r.status);
   const d=await r.json();
+  if(!authenticated||session!==mapSession)return;
   $('state').textContent=d.streaming?'Receiving':'Not streaming';
   $('state').className='state '+(d.streaming?'ok':'err');
   $('aircraft').textContent=fmt(d.aircraft);
@@ -786,7 +836,7 @@ async function refresh(){
    ' · queued: '+d.beast_queued+' · last socket error: '+d.beast_last_socket_error+
    ' · last successful send: '+(d.beast_last_send_uptime_s ? (d.uptime_s-d.beast_last_send_uptime_s)+' seconds ago' : 'not yet');
   $('raw').textContent=JSON.stringify(d,null,2);
- }catch(err){$('state').textContent='Web link unavailable';$('state').className='state err';dashboardUnavailable();beastConfigured=false;updateBeastButton();if(!mlatSaving&&revision===mlatRevision){mlatEnabled=null;mlatSupported=false;mlatConfigured=false;renderMlatControl();}$('tunerStatus').textContent='Status unavailable';$('temp').textContent='—';$('tempState').textContent='Unavailable';$('tempState').style.color='';}
+ }catch(err){if(!authenticated||session!==mapSession)return;$('state').textContent='Web link unavailable';$('state').className='state err';dashboardUnavailable();beastConfigured=false;updateBeastButton();if(!mlatSaving&&revision===mlatRevision){mlatEnabled=null;mlatSupported=false;mlatConfigured=false;renderMlatControl();}$('tunerStatus').textContent='Status unavailable';$('temp').textContent='—';$('tempState').textContent='Unavailable';$('tempState').style.color='';}
 }
 authState();
 </script></body></html>
