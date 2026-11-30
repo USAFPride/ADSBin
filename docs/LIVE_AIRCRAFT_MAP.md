@@ -33,3 +33,9 @@ Altitude bands (reported feet, not AGL): below 5,000; 5,000–9,999; 10,000–14
 - Confirm a new request bucket after five minutes and that failed tiles are labeled unavailable rather than interpreted as clear weather. Test Internet loss and recovery; aircraft positions must still update. Check mobile layout.
 - Verify all nine legend colors at exact 5,000-ft boundaries and unknown altitude. Check aircraft selection/range behavior unchanged.
 - Compare USB/DSP drops, 2 MS/s throughput, Beast forwarding and MLAT before/after; do not interrupt ongoing monitoring until ready to flash the separate test branch.
+
+## Receiver range rings
+
+Always-visible dashed geographic range rings centered on the saved receiver position. The 100, 150 and 200 NM labels indicate **diameter**, not distance from the receiver; radii are respectively 50, 75 and 100 NM. Rings use spherical great-circle destination points (2-degree bearing spacing), projected using the existing Web Mercator map and drawn above street/radar imagery but below aircraft markers. No toggle, new API, network requests, or firmware acquisition changes. Rings are omitted without a valid receiver position. Labels are placed on visible ring points when space permits; the viewport clips rings naturally when zoomed or panned.
+
+Validation: verify ring labels and center, compare a known aircraft range against the ring radii, pan/zoom, toggle radar/street tiles independently, resize on mobile, and test no configured receiver location. Verify logout clears rings and that USB/DSP/Beast/MLAT remain unchanged. Build and browser validation pending.
