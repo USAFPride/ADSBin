@@ -33,7 +33,6 @@ pre{overflow:auto;color:#91cfbb;font-size:12px;line-height:1.6}section[hidden]{d
 footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!important}
 .operational-panel{padding:20px 24px}.operational-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}.operational-heading h2{margin:0;font-size:19px}.operational-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px 18px;margin:22px 0}.metric-label{font-size:13px;color:#a9b8ce}.metric-value{font-size:25px;font-weight:750;margin-top:6px;font-variant-numeric:tabular-nums}.service-list{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:18px 10px;border-top:1px solid #34445d;border-bottom:1px solid #34445d;padding:20px 0}.service-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:8px 0;font-size:14px}.service{display:flex;flex-direction:column;align-items:center;gap:7px;text-align:center;min-width:0}.service-icon{display:inline-flex;flex-shrink:0}.service-icon svg{width:23px;height:23px;display:block}.service-name{font-size:14px;font-weight:700;color:#e7edf7}.service-text{font-size:12px;line-height:1.4;color:#c0cde0;overflow-wrap:anywhere}.service.warn .service-text,.service.bad .service-text{color:inherit}@media(max-width:600px){.service-list{display:flex;flex-wrap:wrap;justify-content:center;gap:18px 0}.service{flex:0 0 33.333%;padding:0 5px}}.service.good{color:#85e3bd}.service.warn{color:#e6be68}.service.bad{color:#ffafbc}.service.muted{color:#93a7c4}.state.warn{background:#40351e;color:#e6be68}.uptime-row{padding:18px 0 0}.uptime-row span:last-child{font-variant-numeric:tabular-nums}@media(max-width:480px){.operational-panel{padding:16px}.metric-value{font-size:23px}.service-row{font-size:13px}}
 .aircraft-heading{display:flex;align-items:center;justify-content:space-between;gap:14px;cursor:pointer;list-style:none}.aircraft-heading::-webkit-details-marker{display:none}.aircraft-heading:focus-visible{outline:2px solid #5687c3;outline-offset:5px;border-radius:4px}.aircraft-heading-label{display:flex;align-items:center;gap:14px;font-size:18px;font-weight:700}.aircraft-count{font-size:29px;font-weight:750;font-variant-numeric:tabular-nums}.aircraft-chevron{flex-shrink:0;color:#93a7c4;transform:rotate(-90deg)}.aircraft-panel[open]>.aircraft-heading .aircraft-chevron{transform:rotate(0deg)}.aircraft-panel-body{margin-top:14px}
-
 .map-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}.map-toolbar button{background:#1c3452;color:#e7edf7;border:1px solid #49729e;border-radius:7px;padding:9px 12px;cursor:pointer}.map-toolbar button:disabled{opacity:.45;cursor:default}.map-viewport{position:relative;height:clamp(320px,65vh,690px);overflow:hidden;background-color:#0c1726;background-image:linear-gradient(#223146 1px,transparent 1px),linear-gradient(90deg,#223146 1px,transparent 1px);background-size:64px 64px;border:1px solid #34445d;border-radius:10px;touch-action:none;cursor:grab}.map-viewport.dragging{cursor:grabbing}.map-layer{position:absolute;inset:0;pointer-events:none}.map-tile{position:absolute;width:256px;height:256px;max-width:none;opacity:.72;filter:brightness(.78) saturate(.65);user-select:none}.map-marker{position:absolute;transform:translate(-50%,-50%);width:30px;height:30px;pointer-events:auto;border:0;background:none;padding:0;cursor:pointer;color:inherit}.map-marker svg{width:30px;height:30px;filter:drop-shadow(0 1px 2px #000);display:block}.map-marker:focus-visible{outline:2px solid white;border-radius:5px}.map-receiver{position:absolute;transform:translate(-50%,-50%);width:13px;height:13px;border:2px solid #fff;border-radius:50%;background:#3187df;box-shadow:0 0 0 3px #3187df66;pointer-events:none}.map-attribution{position:absolute;right:0;bottom:0;background:#101b2bea;padding:4px 7px;color:#d6e1ef;font-size:11px;z-index:2}.map-attribution a{color:#c9e3ff}.map-legend{display:flex;flex-wrap:wrap;gap:9px 16px;margin-top:12px;font-size:12px;color:#b8c9e1}.map-legend span{display:inline-flex;align-items:center;gap:6px}.map-legend i{width:10px;height:10px;border-radius:50%;display:inline-block}.map-selection{min-height:1.3em;margin-top:10px}.map-north{position:absolute;left:10px;top:10px;color:#fff;background:#101b2bd9;padding:4px 8px;border-radius:5px;font-size:12px;pointer-events:none}
 </style>
 </head>
@@ -128,19 +127,20 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 <div class="panel"><h2>Beast forwarding</h2>
 <p class="small">Forward validated aircraft frames to a saved Beast TCP destination reachable over LAN or VPN.</p>
 <div class="row">
-<div><label for="beastHost">Beast destination IPv4</label><input id="beastHost" placeholder="198.51.100.20"></div>
-<div><label for="beastPort">Beast TCP port</label><input id="beastPort" type="number" min="1" max="65535" value="30004"></div>
+<div><label for="beastHost">Beast destination IPv4</label><input id="beastHost" placeholder="192.168.x.x"></div>
+<div><label for="beastPort">Beast TCP port</label><input id="beastPort" type="number" min="1" max="65535" placeholder="30004"></div>
 </div>
-<div class="actions"><button id="saveBeast" class="primary" type="button">Save settings</button><button id="beastToggle" class="primary" type="button">Enable forwarding</button></div>
+<div class="actions"><button id="saveBeast" class="primary" type="button">Save settings</button><button id="beastToggle" class="primary" type="button" disabled>Enable forwarding</button></div>
 <p id="networkSaveNotice" class="small" role="status"></p>
 <p id="beastState" class="small">Forwarding is disabled.</p>
-<p class="small">Trusted LAN bench test only. This transmits validated aircraft frames to the saved Beast TCP destination. Forwarding uses the configured destination and the receiver's current output format.</p>
+<p class="small">Trusted LAN bench test only. Saving a complete destination automatically enables forwarding unless manually disabled. This transmits validated aircraft frames to the saved Beast TCP destination. Forwarding uses the configured destination and the receiver's current output format.</p>
 </div>
 <div class="panel"><h2>MLAT</h2>
 <p id="receiverMlat" class="small">Unknown — waiting for receiver status.</p>
 <p id="mlatStatus" class="small" role="status">Remote synchronization unknown.</p>
 <div class="actions"><button id="mlatToggle" class="primary" type="button" disabled>Enable / Disable MLAT</button></div>
-<p class="small">Runtime MLAT control is not yet implemented. The button is a placeholder; timestamp generation currently follows the firmware build configuration. Remote synchronization requires explicit feedback from the feeder.</p></div>
+<p id="mlatSaveNotice" class="small" role="status"></p>
+<p class="small">Controls sample-derived timestamps in Beast output, without stopping ADS-B reception or forwarding. Remote synchronization requires explicit feedback from the feeder.</p></div>
 </section>
 <section id="security" hidden><div class="panel"><h2>Device password</h2><p class="small">The password secures web administration only. The AP remains open. Changing the password invalidates every session without restarting the receiver.</p><form id="changeForm"><div class="row"><div><label for="currentPass">Current password</label><input id="currentPass" type="password" required autocomplete="current-password"></div><div><label for="newPass">New password</label><input id="newPass" type="password" required autocomplete="new-password"></div><div><label for="confirmPass">Confirm password</label><input id="confirmPass" type="password" required autocomplete="new-password"></div></div><p id="passwordMessage" class="small" role="status"></p><button class="primary">Change password</button></form></div><div class="panel"><h2>Local management</h2><p class="small">Authenticate from the internal AP or any reachable private IPv4 network, including routed VLANs. No subnet allowlist is required. Do not expose HTTP to the Internet.</p></div><div class="panel"><h2>Physical recovery</h2><p class="small">Press and release BOOT five times within ten seconds to erase saved settings and return to first-time setup. RST only restarts the device. No remote factory reset endpoint exists.</p></div><div class="panel"><h2>Development storage protection</h2><p class="small">AES-GCM encrypted secret values; PBKDF2 password hash; key stored in flash for reversible development. No eFuse programming or production physical-extraction protection. HTTP has no transport encryption.</p></div></section><section id="system" hidden>
 <div class="panel"><h2>Maintenance</h2><p class="small">Firmware update, reboot, configuration import/export, and secure provisioning will be added after authentication and recovery safeguards.</p></div>
@@ -160,7 +160,7 @@ const $=id=>document.getElementById(id);
 let authenticated=false, setupMode=false, polling=null;
 function showAuth(configured,msg='') {
  authenticated=false;
- mapPlanes=[];mapOrigin=null;mapCentered=false;mapSelected=null;mapTilesEnabled=false;mapTileFailed=false;mapDrag=null;clearMapTiles();$('mapTilesToggle').textContent='Show street map';$('mapTilesToggle').setAttribute('aria-pressed','false');$('mapMarkers').replaceChildren();$('mapSelection').textContent='Select an aircraft to see its callsign and altitude.';
+ resetAircraftMap();
  if(polling){clearInterval(polling);polling=null;}
  setupMode=!configured;
  $('app').hidden=true;$('authGate').hidden=false;
@@ -221,18 +221,21 @@ $('changeForm').addEventListener('submit',async e=>{
 document.querySelectorAll('nav button[data-tab]').forEach(button=>button.addEventListener('click',()=>{
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b===button));
   document.querySelectorAll('#app section').forEach(s=>s.hidden=s.id!==button.dataset.tab);
-  if(button.dataset.tab==='map'){renderAircraftMap();refreshMapOrigin().then(()=>refreshAircraft());}
+  if(button.dataset.tab==='map'){clearAircraftMapSnapshot();refreshMapOrigin().then(()=>refreshAircraft());}
 }));
 function fmt(v){return v===null||v===undefined?'—':String(v)}
-let beastEnabled=false;
+let beastEnabled=false, beastConfigured=false, beastSaving=false;
 function updateBeastButton(){
-  $('beastToggle').textContent=beastEnabled?'Disable forwarding':'Enable forwarding';
+  $('beastToggle').disabled=beastSaving||!beastConfigured;
+  $('beastToggle').textContent=!beastConfigured?'Save destination first':beastEnabled?'Disable forwarding':'Enable forwarding';
 }
 $('beastToggle').addEventListener('click',async ()=>{
+ if(beastSaving||!beastConfigured)return;
  if(!beastEnabled && !confirm('Enable unencrypted Beast TCP forwarding to the configured LAN destination?'))return;
  const target=beastEnabled?'0':'1';
- const saved=await saveSettings({beast_enabled:target},'networkSaveNotice','Beast forwarding setting saved.');
- if(saved){beastEnabled=target==='1';updateBeastButton();}
+ beastSaving=true;updateBeastButton();
+ try{const saved=await saveSettings({beast_enabled:target},'networkSaveNotice','Beast forwarding setting saved.');
+ if(saved)beastEnabled=target==='1';}finally{beastSaving=false;updateBeastButton();refresh();}
 });
 let wifiPasswordSaved=false;
 const wifiPasswordMask='************';
@@ -332,7 +335,7 @@ async function loadSettings(){
   const maps={wifi_ssid:'ssid',beast_host:'beastHost',beast_port:'beastPort',
               wg_public:'wgPub',wg_endpoint:'wgEndpoint',wg_ip:'wgIP',wg_port:'wgPort'};
   Object.keys(maps).forEach(k=>{if(config[k]!==undefined)$(maps[k]).value=config[k];});
-  beastEnabled=config.beast_enabled==='1';updateBeastButton();
+  // Effective state comes from /api/status, not the optional saved preference.
   const canSavePassword=true;
   $('wifiPass').disabled=!canSavePassword;
   wifiPasswordSaved=!!config.wifi_password_configured;
@@ -369,8 +372,8 @@ $('saveBeast').addEventListener('click',async ()=>{
   if(!/^\d+$/.test(port)||!Number.isInteger(portNum)||portNum<1||portNum>65535){
     $('networkSaveNotice').textContent='Enter a Beast port between 1 and 65535.';return;
   }
-  await saveSettings({beast_host:host,beast_port:port},
-    'networkSaveNotice','Beast destination saved. Changes apply on the next TCP connection.');
+  if(await saveSettings({beast_host:host,beast_port:port},
+    'networkSaveNotice','Beast destination saved. Auto-start applies unless manually disabled; destination changes apply on next connection.'))refresh();
 });
 $('testWifi').addEventListener('click',async ()=>{
   $('wifiTestStatus').textContent='Requesting Wi-Fi connection test…';
@@ -421,10 +424,9 @@ $('saveAntenna').addEventListener('click',async()=>{
  $('saveAntenna').disabled=true;
  try{
   const r=await fetch('/api/antenna',{method:'POST',headers:{'Content-Type':'application/json'},
-   body:JSON.stringify({latitude:lat,longitude:lon,elevation_m:meters,mlat_enabled:false})});
+   body:JSON.stringify({latitude:lat,longitude:lon,elevation_m:meters})});
   if(!r.ok)throw Error('HTTP '+r.status+' '+(await r.text()).slice(0,120));
-  $('antennaNotice').textContent='Antenna location saved. Aircraft range and bearing will update as positions arrive.';
-  mapOrigin={latitude:lat,longitude:lon};mapCentered=false;
+  $('antennaNotice').textContent='Antenna location saved. Aircraft range and bearing will update as positions arrive.';mapOrigin={latitude:lat,longitude:lon};mapCentered=false;refresh();
  }catch(e){$('antennaNotice').textContent='Save failed: '+e.message;}
  finally{$('saveAntenna').disabled=false;}
 });
@@ -432,7 +434,7 @@ let aircraftRefreshing=false;
 function aircraftViewVisible(){return authenticated&&(!$('map').hidden||(!$('dashboard').hidden&&$('trackedAircraftPanel').open));}
 // Browser-only Web Mercator map. No positions or tracks are stored on the ESP.
 let mapPlanes=[],mapOrigin=null,mapCentered=false,mapSelected=null,mapZoom=8,mapLat=0,mapLon=0,mapTilesEnabled=false,mapOriginLoading=false;
-let mapTotal=0,mapTruncated=false,mapDrag=null,mapTileFailed=false;
+let mapTotal=0,mapTruncated=false,mapDrag=null,mapTileFailed=false,mapSession=0;
 const mapTileNodes=new Map();
 const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
 function mapPositionValid(p){return p&&Number.isFinite(p.latitude)&&Number.isFinite(p.longitude)&&Math.abs(p.latitude)<=90&&Math.abs(p.longitude)<=180;}
@@ -445,6 +447,8 @@ function mapUnproject(x,y,z){
  return {latitude:Math.atan(Math.sinh(Math.PI*(1-2*clamp(y,0,size)/size)))*180/Math.PI,longitude:((x/size*360)%360+360)%360-180};
 }
 function mapSetCenter(p){mapLat=p.latitude;mapLon=p.longitude;mapCentered=true;}
+function clearAircraftMapSnapshot(){mapPlanes=[];mapTotal=0;mapTruncated=false;mapSelected=null;$('mapMarkers').replaceChildren();$('mapSelection').textContent='Select an aircraft to see its callsign and altitude.';$('mapStatus').textContent='Waiting for aircraft positions…';}
+function resetAircraftMap(){++mapSession;clearAircraftMapSnapshot();mapOrigin=null;mapCentered=false;mapZoom=8;mapTilesEnabled=false;mapTileFailed=false;mapDrag=null;clearMapTiles();$('mapViewport').classList.remove('dragging');$('mapTilesToggle').textContent='Show street map';$('mapTilesToggle').setAttribute('aria-pressed','false');$('mapCenter').disabled=true;}
 function clearMapTiles(){
  for(const tile of mapTileNodes.values())tile.remove();
  mapTileNodes.clear();
@@ -462,7 +466,7 @@ function renderMapTiles(left,top,w,h){
    if(!img){
     img=document.createElement('img');img.className='map-tile';img.alt='';img.draggable=false;
     // Per-image origin referrer, only after explicit opt-in. Browser caching is respected.
-    img.referrerPolicy='origin';img.onerror=()=>{mapTileFailed=true;img.hidden=true;};
+    img.referrerPolicy='origin';img.onerror=()=>{if(!img.isConnected)return;mapTileFailed=true;img.hidden=true;};
     const wrapped=((tx%limit)+limit)%limit;
     img.src='https://tile.openstreetmap.org/'+mapZoom+'/'+wrapped+'/'+ty+'.png';
     mapTileNodes.set(key,img);$('mapTileLayer').append(img);
@@ -480,6 +484,7 @@ function renderAircraftMap(){
  if($('map').hidden||!authenticated)return;
  const view=$('mapViewport'),w=view.clientWidth,h=view.clientHeight;
  if(!w||!h)return;
+ $('mapCenter').disabled=!mapOrigin;
  if(!mapCentered){const p=mapOrigin||mapPlanes[0];if(p)mapSetCenter(p);else return;}
  const size=256*2**mapZoom,c=mapProject(mapLat,mapLon,mapZoom),left=c.x-w/2,top=c.y-h/2;
  renderMapTiles(left,top,w,h);
@@ -516,12 +521,13 @@ function updateAircraftMap(planes,data){
 }
 async function refreshMapOrigin(){
  if(mapOriginLoading)return;mapOriginLoading=true;
+ const session=mapSession;
  try{
   const r=await fetch('/api/antenna',{cache:'no-store'});if(r.status===401){showAuth(true,'Session expired. Log in again.');return;}if(!r.ok)throw Error('HTTP '+r.status);
-  const p=await r.json();if(!authenticated)return;
+  const p=await r.json();if(!authenticated||session!==mapSession)return;
   mapOrigin=p.position_valid&&mapPositionValid(p)?{latitude:p.latitude,longitude:p.longitude}:null;
   if(mapOrigin&&!mapCentered)mapSetCenter(mapOrigin);
- }catch(e){mapOrigin=null;}
+ }catch(e){if(session===mapSession)mapOrigin=null;}
  finally{mapOriginLoading=false;renderAircraftMap();}
 }
 function mapZoomBy(delta){mapZoom=clamp(mapZoom+delta,4,12);renderAircraftMap();}
@@ -549,6 +555,7 @@ window.addEventListener('resize',()=>{if(!$('map').hidden)renderAircraftMap();})
 async function refreshAircraft(){
  if(aircraftRefreshing||!aircraftViewVisible())return;
  aircraftRefreshing=true;
+ const session=mapSession;
  try{
   const response=await fetch('/api/aircraft',{cache:'no-store'});
   if(response.status===401){showAuth(true,'Session expired. Log in again.');return;}
@@ -556,7 +563,9 @@ async function refreshAircraft(){
   const data=await response.json();
   const planes=Array.isArray(data.aircraft)?data.aircraft:[];
   planes.sort((a,b)=>(a.callsign||'').localeCompare(b.callsign||'')||a.icao.localeCompare(b.icao));
+  if(!authenticated||session!==mapSession)return;
   if(!$('map').hidden){updateAircraftMap(planes,data);return;}
+  if($('dashboard').hidden||!$('trackedAircraftPanel').open)return;
   const tbody=$('aircraftList');
   tbody.replaceChildren();
   if(!planes.length){
@@ -584,11 +593,41 @@ async function refreshAircraft(){
     }
   }
   $('aircraftListState').textContent=data.truncated?'Showing first '+planes.length+' of '+data.total+' aircraft.':'';
- }catch(e){$('aircraftListState').textContent='Aircraft list unavailable: '+e.message;if(!$('map').hidden){mapPlanes=[];renderAircraftMap();$('mapStatus').textContent='Aircraft positions unavailable: '+e.message;}}
+ }catch(e){$('aircraftListState').textContent='Aircraft list unavailable: '+e.message;if(!$('map').hidden){clearAircraftMapSnapshot();$('mapStatus').textContent='Aircraft positions unavailable: '+e.message;}}
  finally{aircraftRefreshing=false;}
 }
 
 $('trackedAircraftPanel').addEventListener('toggle',()=>{if($('trackedAircraftPanel').open&&!$('dashboard').hidden)refreshAircraft();});
+let mlatEnabled=null, mlatSupported=false, mlatConfigured=false, mlatSaving=false;
+let mlatRevision=0;
+function renderMlatControl(){
+ $('mlatToggle').disabled=mlatSaving||!mlatSupported||!mlatConfigured||typeof mlatEnabled!=='boolean';
+ $('mlatToggle').textContent=mlatSaving?'Saving…':!mlatSupported?'MLAT unavailable':!mlatConfigured?'Save receiver and destination first':mlatEnabled===true?'Disable MLAT':mlatEnabled===false?'Enable MLAT':'Enable / Disable MLAT';
+ $('receiverMlat').textContent=mlatEnabled===true?'Experimental timestamps enabled':mlatEnabled===false?'Timestamp output disabled':'Unknown';
+ serviceStatus('dashboardMlat',mlatEnabled===true?'warn':'muted',mlatEnabled===true?'Sync unknown':mlatEnabled===false?'Disabled':'Unknown');
+ $('mlatStatus').textContent=mlatEnabled===true?'Enabled — remote synchronization unknown.':mlatEnabled===false?(!mlatConfigured?'Save Beast destination, antenna coordinates and elevation first.':'Disabled — no MLAT timestamps sent.'):'Unknown — status unavailable.';
+}
+$('mlatToggle').addEventListener('click',async()=>{
+ if(mlatSaving||!mlatSupported||!mlatConfigured||typeof mlatEnabled!=='boolean')return;
+ const target=!mlatEnabled;
+ mlatSaving=true;++mlatRevision;renderMlatControl();
+ $('mlatSaveNotice').textContent='';
+ try{
+  const r=await fetch('/api/mlat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:target})});
+  if(r.status===401){showAuth(true,'Session expired. Log in again.');return;}
+  if(!r.ok)throw Error('HTTP '+r.status+' '+(await r.text()).slice(0,120));
+  const d=await r.json();
+  if(d.saved!==true||d.enabled!==target)throw Error('Unexpected response');
+  mlatEnabled=d.enabled;
+  $('mlatSaveNotice').textContent=target?'MLAT enabled. Waiting for remote synchronization.':'MLAT disabled. ADS-B forwarding continues.';
+ }catch(e){
+  mlatEnabled=null;
+  $('mlatSaveNotice').textContent='Unable to confirm change: '+e.message;
+ }finally{
+  mlatSaving=false;++mlatRevision;renderMlatControl();
+  if(authenticated)refresh();
+ }
+});
 let previousMessageSample=null;
 function serviceStatus(id,tone,label){
  const el=$(id);
@@ -597,13 +636,14 @@ function serviceStatus(id,tone,label){
  el.querySelector('.service-text').textContent=label;
 }
 function dashboardUnavailable(){
- if(!$('map').hidden){mapPlanes=[];renderAircraftMap();$('mapStatus').textContent='Receiver status unavailable.';}
+ if(!$('map').hidden){clearAircraftMapSnapshot();$('mapStatus').textContent='Receiver status unavailable.';}
  previousMessageSample=null;
  for(const id of ['receiverHealth','wifiHealth','wgHealth','beastHealth','dashboardMlat'])serviceStatus(id,'muted','Unknown');
  $('overallHealth').className='state';$('overallHealth').textContent='Status unavailable';
  for(const id of ['aircraft','trackedAircraftCount','messageRate','maxRange','temp','tempF','uptime'])$(id).textContent='—';
 }
 async function refresh(){
+ const revision=mlatRevision;
  try{
   const r=await fetch('/api/status',{cache:'no-store'});
   if(r.status===401){showAuth(true,'Session expired. Log in again.');return;}
@@ -625,12 +665,12 @@ async function refresh(){
   ts.style.color=!Number.isFinite(t)?'':t>=95?'#ffafbc':t>=80?'#e6be68':'#85e3bd';
   const mhz=v=>Number.isFinite(v)&&v>0?(v/1000000).toFixed(6)+' MHz':'Unavailable';
   $('tunerStatus').textContent='Configured RF: '+mhz(d.configured_freq_hz)+' · Programmed LO: '+mhz(d.pll_lo_hz)+' · PLL (last tune): '+(d.pll_locked===true?'Locked':d.pll_locked===false?'Not locked':'Unknown');
-  const timestamp=d.mlat_timestamps_enabled;
-  $('mlatToggle').textContent=timestamp===true?'Disable MLAT':timestamp===false?'Enable MLAT':'Enable / Disable MLAT';
-  $('receiverMlat').textContent=timestamp===true?'Experimental timestamps enabled':timestamp===false?'Disabled':'Unknown';
-  const mlat=timestamp===false?'Disabled':timestamp===true?'Enabled — synchronization unknown':'Unknown';
-  serviceStatus('dashboardMlat',timestamp===true?'warn':'muted',timestamp===true?'Sync unknown':timestamp===false?'Disabled':'Unknown');
-  $('mlatStatus').textContent=mlat+'; remote feeder feedback unavailable.';
+  if(!mlatSaving&&revision===mlatRevision){
+   mlatSupported=d.mlat_supported===true;
+   mlatConfigured=d.mlat_configured===true;
+   mlatEnabled=typeof d.mlat_timestamps_enabled==='boolean'?d.mlat_timestamps_enabled:null;
+   renderMlatControl();
+  }
   const days=Math.floor(d.uptime_s/86400);
   $('uptime').textContent=(days?days+'d ':'')+Math.floor(d.uptime_s%86400/3600)+'h '+Math.floor(d.uptime_s%3600/60)+'m';
   const validSample=Number.isFinite(d.accepted_messages)&&Number.isFinite(d.uptime_ms);
@@ -643,6 +683,7 @@ async function refresh(){
     !d.usb_present?'Not detected':!d.streaming?'Stopped':d.pll_locked===false?'PLL not locked':d.pll_locked!==true?'Streaming · lock unknown':'Streaming');
   serviceStatus('wifiHealth',d.station_connected?'good':d.station_connecting?'warn':'bad',d.station_connected?'Connected':d.station_connecting?'Connecting':'Disconnected');
   serviceStatus('wgHealth','muted','Not implemented');
+  if(!beastSaving){beastConfigured=d.beast_configured===true;beastEnabled=d.beast_enabled===true;updateBeastButton();}
   serviceStatus('beastHealth',!d.beast_enabled?'muted':d.beast_connected?'good':'warn',!d.beast_enabled?'Disabled':d.beast_connected?'Connected':'Connecting');
   const failed=!d.usb_present||!d.streaming||d.pll_locked===false||(Number.isFinite(t)&&t>=95);
   const degraded=!d.station_connected||(d.beast_enabled&&!d.beast_connected)||!Number.isFinite(t)||t>=80||d.pll_locked!==true;
@@ -658,7 +699,7 @@ async function refresh(){
    ' · queued: '+d.beast_queued+' · last socket error: '+d.beast_last_socket_error+
    ' · last successful send: '+(d.beast_last_send_uptime_s ? (d.uptime_s-d.beast_last_send_uptime_s)+' seconds ago' : 'not yet');
   $('raw').textContent=JSON.stringify(d,null,2);
- }catch(err){$('state').textContent='Web link unavailable';$('state').className='state err';dashboardUnavailable();$('mlatToggle').textContent='Enable / Disable MLAT';$('mlatStatus').textContent='Unknown — status unavailable';$('receiverMlat').textContent='Unknown';$('tunerStatus').textContent='Status unavailable';$('temp').textContent='—';$('tempState').textContent='Unavailable';$('tempState').style.color='';}
+ }catch(err){$('state').textContent='Web link unavailable';$('state').className='state err';dashboardUnavailable();beastConfigured=false;updateBeastButton();if(!mlatSaving&&revision===mlatRevision){mlatEnabled=null;mlatSupported=false;mlatConfigured=false;renderMlatControl();}$('tunerStatus').textContent='Status unavailable';$('temp').textContent='—';$('tempState').textContent='Unavailable';$('tempState').style.color='';}
 }
 authState();
 </script></body></html>
