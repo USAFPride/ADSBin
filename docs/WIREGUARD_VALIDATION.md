@@ -131,3 +131,12 @@ a separate scope decision; receiver reference position, GPS timing and bench
 injection are retained until their dependencies are audited. Legacy source files
 and configuration migration are separate cleanup stages. External hotspot testing
 is not an independently recorded hardware result.
+
+### Standalone receiver cleanup, stage 2
+
+The legacy firmware sink component and its dedicated host tests have been
+removed from the source tree. All three build modes check that no source from
+that component is compiled. The cleanup branch runs the remote build matrix
+on push. Older PC bench tools and documentation still need conversion to the
+receiver's status, Beast and dashboard interfaces; do not use their legacy
+publisher-dependent checks to validate this firmware.

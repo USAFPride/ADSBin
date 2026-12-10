@@ -1,7 +1,7 @@
 # ------------------------------------------------------------------------------
 #  components/wifi_link - open Wi-Fi SoftAP on the companion ESP32-C6 (plan S10)
 #
-#  Stands up the AP that carries the GDL90 UDP broadcast to ForeFlight. The radio
+#  Stands up the receiver setup and local management AP. The radio
 #  is remote (on the C6 over SDIO); the esp_wifi_remote hosted backend makes the
 #  ordinary esp_wifi.h calls work transparently. Deps are public (REQUIRES) since
 #  the bring-up is the component's whole job.

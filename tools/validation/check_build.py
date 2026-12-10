@@ -30,11 +30,12 @@ assert (config.get("CONFIG_ADSBIN_WG_REMOTE_WEB") == "y") == (mode == "maintenan
 build = pathlib.Path(build_path)
 size = (build / "adsbin.bin").stat().st_size
 assert 0 < size <= 0x300000, f"Application too large: {size}"
+commands = json.loads((build / "compile_commands.json").read_text())
+assert not any("/components/sinks/" in x["file"].replace(chr(92), "/") for x in commands), "Legacy sink source compiled"
 if mode != "lan":
     assert config.get("CONFIG_LWIP_SO_LINGER") == "y"
     assert config.get("CONFIG_LWIP_MAX_SOCKETS") == "24", "VPN bench socket capacity"
     assert config.get("CONFIG_ESP_NETIF_BRIDGE_EN") == "y", "Separate ESP-NETIF client data required"
-    commands = json.loads((build / "compile_commands.json").read_text())
     wg_sources = [x for x in commands if pathlib.Path(x["file"]).name in ("wireguardif.c", "wireguard.c", "esp_wireguard.c")]
     assert {pathlib.Path(x["file"]).name for x in wg_sources} >= {"wireguardif.c", "wireguard.c", "esp_wireguard.c"}, "Missing WireGuard compilation"
     assert all("CONFIG_WIREGUARD_MAX_SRC_IPS=3" in x.get("command", " ".join(x.get("arguments", []))) for x in wg_sources), "WireGuard allowed-IP capacity must be consistent"

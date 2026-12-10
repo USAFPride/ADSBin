@@ -1,3 +1,9 @@
+> **Standalone receiver refactor:** This branch removes the legacy firmware
+> publisher component. GDL90, ForeFlight and legacy serial traffic output are
+> no longer supported by the firmware on this branch. The historical material
+> below is pending a documentation and bench-tool migration. Use the receiver
+> dashboard and Beast forwarding for operational verification.
+
 # ADSBin
 
 **A software-defined ADS-B receiver built from scratch on the dual-core RISC-V ESP32-P4.** USB
