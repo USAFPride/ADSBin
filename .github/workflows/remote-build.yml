@@ -31,7 +31,7 @@ jobs:
     container:
       image: espressif/idf:v6.0.3
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build and verify resolved configuration
         shell: bash
         env:
@@ -53,7 +53,7 @@ jobs:
           python tools/validation/check_build.py "$MODE" "sdkconfig.validation.$MODE" "build-validation-$MODE"
       - name: Save build diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: validation-${{ matrix.mode }}
           retention-days: 7
