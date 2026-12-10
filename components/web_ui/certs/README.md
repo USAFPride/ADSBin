@@ -27,7 +27,7 @@ the previous proven `feature/http-config-bench-20261118` branch using COM5.
 
 ## Beast TCP destination – next stage
 
-Default remote Beast destination is 198.51.100.20 port **30004** (readsb Beast
+Example remote Beast destination is 192.0.2.20 port **30004** (readsb Beast
 INPUT by default). Port 30005 is typically Beast OUTPUT. Verify how Docker
 publishes readsb's 30004 on your DietPi host before testing connectivity.
 
@@ -39,7 +39,7 @@ docker compose ps
 docker exec ultrafeeder sh -c 'ss -lnt 2>/dev/null | grep -E ":30004|:30005" || true'
 ```
 
-If port 30004 is only exposed inside Docker rather than on host 198.51.100.20,
+If port 30004 is only exposed inside Docker rather than on host 192.0.2.20,
 publish 30004/tcp on the ultrafeeder service (or use another deliberate
 forwarding/connection architecture). Do not change your existing live feeds
 until the network path is confirmed.
@@ -53,7 +53,7 @@ untrusted remote path as part of this initial connection test.
 
 Use the **Network** section of the ADSBin web page to save:
 
-- Beast destination IPv4: `198.51.100.20`
+- Beast destination IPv4: `192.0.2.20`
 - Beast TCP port: `30004`
 
 Then click **Enable forwarding**. This sets `beast_enabled=1` in NVS,
