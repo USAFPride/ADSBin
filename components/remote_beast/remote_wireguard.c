@@ -118,6 +118,44 @@ int adsbin_ip4_input(struct pbuf *p, struct netif *inp)
 }
 static portMUX_TYPE s_route_lock = portMUX_INITIALIZER_UNLOCKED;
 static bool s_ready, s_leased;
+static remote_wireguard_status_t s_status = {.supported=true, .state="disabled",
+#ifdef CONFIG_ADSBIN_WG_REMOTE_WEB
+    .remote_web_supported=true,
+#endif
+};
+static void status_state(const char *state, esp_err_t error)
+{
+    taskENTER_CRITICAL(&s_route_lock);
+    s_status.state = state;
+    s_status.last_error = error;
+    taskEXIT_CRITICAL(&s_route_lock);
+}
+void remote_wireguard_get_status(remote_wireguard_status_t *out)
+{
+    if (!out) return;
+    taskENTER_CRITICAL(&s_route_lock);
+    *out = s_status;
+    out->connected = s_ready;
+    taskEXIT_CRITICAL(&s_route_lock);
+    out->connected = out->connected && wifi_station_is_connected();
+}
+/* Missing preference defaults OFF; read errors refuse activation. */
+static esp_err_t load_enabled(bool *enabled)
+{
+    *enabled = false;
+    nvs_handle_t n;
+    esp_err_t err = nvs_open("web_cfg", NVS_READONLY, &n);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
+    if (err != ESP_OK) return err;
+    char value[2] = {0}; size_t len = sizeof(value);
+    err = nvs_get_str(n, "wg_enabled", value, &len);
+    nvs_close(n);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
+    if (err != ESP_OK) return err;
+    if (strcmp(value,"0") && strcmp(value,"1")) return ESP_ERR_INVALID_ARG;
+    *enabled = !strcmp(value,"1");
+    return ESP_OK;
+}
 static char s_interface[16];
 
 bool remote_wireguard_management_allowed(uint32_t peer, uint32_t local)
@@ -211,7 +249,7 @@ static esp_err_t load_destination(void)
 
 /* One outstanding call, owned by the monitor task. No cross-task access
  * to the library context. The callback never waits on the monitor. */
-typedef enum { WG_INIT, WG_CONNECT, WG_PEER, WG_DISCONNECT } wg_op_t;
+typedef enum { WG_INIT, WG_CONNECT, WG_PEER, WG_REVOKE, WG_DISCONNECT } wg_op_t;
 typedef struct {
     wg_op_t op;
     TaskHandle_t waiter;
@@ -257,8 +295,17 @@ static void wg_on_tcpip(void *arg)
                 call->result = ESP_ERR_TIMEOUT;
         }
         s_guard_ready = call->result == ESP_OK;
+        if (handshake > 0) {
+            taskENTER_CRITICAL(&s_route_lock);
+            s_status.last_handshake = (int64_t)handshake;
+            taskEXIT_CRITICAL(&s_route_lock);
+        }
         break;
     }
+    case WG_REVOKE:
+        s_guard_ready = false;
+        call->result = ESP_OK;
+        break;
     case WG_DISCONNECT:
         s_guard_ready = false;
         /* Upstream restores the saved default unconditionally. We never set
@@ -286,10 +333,11 @@ static esp_err_t wg_call(wg_op_t op)
 static void wg_monitor_task(void *arg)
 {
     (void)arg;
-    bool initialized = false;
+    bool initialized = false, was_connected = false;
     uint32_t retry_ms = WG_RETRY_MIN_MS;
     for (;;) {
         if (!wifi_station_is_connected()) {
+            status_state("waiting_wifi", ESP_OK);
             vTaskDelay(pdMS_TO_TICKS(1500));
             continue;
         }
@@ -298,21 +346,31 @@ static void wg_monitor_task(void *arg)
             if (esp_netif_sntp_init(&ntp) == ESP_OK) s_ntp_started = true;
         }
         if (time(NULL) < 1700000000) {
+            status_state("waiting_time", ESP_OK);
             vTaskDelay(pdMS_TO_TICKS(1500));
             continue;
         }
         /* getaddrinfo honors the lwIP resolver cache and DNS TTL. Never
          * overwrite a live library endpoint; cleanup completed last cycle. */
-        if (resolve_endpoint() != ESP_OK) {
+        status_state("resolving", ESP_OK);
+        esp_err_t dns_err = resolve_endpoint();
+        if (dns_err != ESP_OK) {
+            status_state("dns_error", dns_err);
             ESP_LOGW(TAG, "WireGuard endpoint resolution failed; retrying");
             retry_delay(&retry_ms);
             continue;
         }
         if (!wifi_station_is_connected()) continue;
+        taskENTER_CRITICAL(&s_route_lock);
+        memcpy(s_status.endpoint_ip,s_resolved_endpoint,sizeof(s_status.endpoint_ip));
+        s_status.attempts++;
+        taskEXIT_CRITICAL(&s_route_lock);
+        status_state("connecting", ESP_OK);
         ESP_LOGI(TAG, "WireGuard endpoint resolved to %s", s_resolved_endpoint);
         if (!initialized) {
             esp_err_t err = wg_call(WG_INIT);
             if (err != ESP_OK) {
+                status_state("init_error", err);
                 ESP_LOGW(TAG, "WireGuard init: %s", esp_err_to_name(err));
                 retry_delay(&retry_ms);
                 continue;
@@ -331,23 +389,34 @@ static void wg_monitor_task(void *arg)
         if (err == ESP_OK) {
             bool announced = false;
             for (int elapsed = 0; wifi_station_is_connected();) {
-                bool peer = wg_call(WG_PEER) == ESP_OK;
+                esp_err_t peer_err = wg_call(WG_PEER);
+                bool peer = peer_err == ESP_OK;
                 if (peer) {
                     if (!announced) {
                         taskENTER_CRITICAL(&s_route_lock);
                         s_ready = true;
+                        s_status.state = "connected";
+                        s_status.last_error = ESP_OK;
+                        if (was_connected) s_status.reconnects++;
+                        was_connected = true;
                         taskEXIT_CRITICAL(&s_route_lock);
                         retry_ms = WG_RETRY_MIN_MS;
                         ESP_LOGI(TAG, "WireGuard handshake established; Beast route available");
                     }
                     announced = true;
                 } else if (announced || ++elapsed >= 20) {
+                    status_state("handshake_error", peer_err);
                     ESP_LOGW(TAG, "WireGuard peer unavailable");
                     break;
                 }
                 vTaskDelay(pdMS_TO_TICKS(1000));
             }
-        } else ESP_LOGW(TAG, "WireGuard connect: %s", esp_err_to_name(err));
+        } else {
+            status_state("connect_error", err);
+            ESP_LOGW(TAG, "WireGuard connect: %s", esp_err_to_name(err));
+        }
+        if (!wifi_station_is_connected()) status_state("waiting_wifi", ESP_OK);
+        while (wg_call(WG_REVOKE) != ESP_OK) vTaskDelay(pdMS_TO_TICKS(100));
         revoke_route();
         /* Do not reconnect until cleanup has executed on the TCP/IP thread. */
         while (wg_call(WG_DISCONNECT) != ESP_OK) vTaskDelay(pdMS_TO_TICKS(1000));
@@ -358,17 +427,31 @@ static void wg_monitor_task(void *arg)
 esp_err_t remote_wireguard_start(void)
 {
     if (s_task) return ESP_ERR_INVALID_STATE;
-    esp_err_t err = wireguard_settings_load(&s_settings);
+    bool enabled = false;
+    esp_err_t err = load_enabled(&enabled);
+    if (err != ESP_OK) { status_state("configuration_error", err); return err; }
+    taskENTER_CRITICAL(&s_route_lock);
+    s_status.enabled = enabled;
+    taskEXIT_CRITICAL(&s_route_lock);
+    if (!enabled) return ESP_OK;
+    err = wireguard_settings_load(&s_settings);
     if (err != ESP_OK) {
+        status_state("configuration_error", err);
         ESP_LOGW(TAG, "Saved WireGuard settings unavailable: %s", esp_err_to_name(err));
         return err;
     }
     err = load_destination();
     if (err != ESP_OK) {
         wireguard_settings_clear(&s_settings);
+        status_state("configuration_error", err);
         ESP_LOGW(TAG, "Saved Beast destination required for VPN routing");
         return err;
     }
+    taskENTER_CRITICAL(&s_route_lock);
+    s_status.configured = true;
+    memcpy(s_status.tunnel_ip, s_settings.local_ip, sizeof(s_status.tunnel_ip));
+    taskEXIT_CRITICAL(&s_route_lock);
+    status_state("waiting_wifi", ESP_OK);
     s_cfg.private_key = s_settings.private_key;
     s_cfg.public_key = s_settings.public_key;
     s_cfg.preshared_key = s_settings.preshared_key[0] ? s_settings.preshared_key : NULL;
@@ -380,11 +463,16 @@ esp_err_t remote_wireguard_start(void)
     if (xTaskCreatePinnedToCore(wg_monitor_task, "remote_wg", 8192, NULL, 4,
                                &s_task, 1) != pdPASS) {
         wireguard_settings_clear(&s_settings);
+        status_state("init_error", ESP_ERR_NO_MEM);
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
 }
 #else
+void remote_wireguard_get_status(remote_wireguard_status_t *out)
+{
+    if (out) *out = (remote_wireguard_status_t){.state="unsupported"};
+}
 esp_err_t remote_wireguard_start(void) { return ESP_ERR_NOT_SUPPORTED; }
 bool remote_wireguard_peer_up(void) { return false; }
 bool remote_wireguard_acquire_route(uint32_t destination, char name[16], char source[16])

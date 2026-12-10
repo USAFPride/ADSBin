@@ -168,7 +168,7 @@ endmenu
 menu "Remote WireGuard (experimental: P4 port required)"
     config ADSBIN_REMOTE_WIREGUARD
         bool "Enable experimental WireGuard"
-        depends on ADSBIN_REMOTE_ENABLE
+        depends on ADSBIN_REMOTE_ENABLE || ADSBIN_WEB_HTTP_CONFIG
         depends on !ADSBIN_REMOTE_ALLOW_UNENCRYPTED_LAN
         select LWIP_SO_LINGER
         default n
@@ -179,26 +179,5 @@ menu "Remote WireGuard (experimental: P4 port required)"
         help
             Requires a saved management IPv4 address. Keep disabled until
             ingress and return-route isolation have been packet-tested.
-    config ADSBIN_WG_PRIVATE_KEY
-        string "Client private key - local sdkconfig ONLY"
-        default ""
-        depends on ADSBIN_REMOTE_WIREGUARD
-    config ADSBIN_WG_PEER_PUBLIC_KEY
-        string "UDM-Pro peer public key"
-        default ""
-        depends on ADSBIN_REMOTE_WIREGUARD
-    config ADSBIN_WG_LOCAL_IP
-        string "Tunnel IPv4 /32"
-        default "192.0.2.20"
-        depends on ADSBIN_REMOTE_WIREGUARD
-    config ADSBIN_WG_ENDPOINT
-        string "WireGuard server DNS name or IPv4"
-        default ""
-        depends on ADSBIN_REMOTE_WIREGUARD
-    config ADSBIN_WG_PORT
-        int "WireGuard UDP server port"
-        range 1 65535
-        default 51820
-        depends on ADSBIN_REMOTE_WIREGUARD
 endmenu
 

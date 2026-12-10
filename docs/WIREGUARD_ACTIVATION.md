@@ -119,3 +119,23 @@ physical ingress spoofing is blocked, and TCP teardown/retransmissions
 cannot leak. Check IPv6 handling, address collisions (use unique tunnel
 IPs outside remote LAN), idle HTTP sockets, sink-netif behavior and
 library compatibility. Do not enable remote-web for deployment yet.
+
+## Stage 6: boot-applied VPN preference and status
+
+The authenticated configuration API persists wg_enabled (string 0/1), default
+OFF. The manager reads it once at startup; malformed or unreadable preference
+fails closed. A VPN-capable build can now use the existing AP+STA web config
+path without selecting the legacy STA-only build. In that build, disabled VPN
+means Beast stays blocked, not plaintext LAN fallback. A separate non-VPN
+build retains existing LAN behavior. Removed five obsolete compile-time VPN
+credential/endpoint fields; do not use personalized sdkconfig secrets.
+The authenticated status API reports active preference, state, tunnel and
+resolved endpoint IPv4, last handshake, attempts, successful reconnects and
+error code. No key material is returned. The UI distinguishes saved checkbox
+from active boot state. Reboot applies settings; live mode switching is not
+implemented. The remote-web opt-in and single-source allowlist are unchanged.
+VPN configuration currently requires the HTTP development config build flag.
+The status configured flag describes a validated active boot snapshot, not
+unsaved or disabled configuration. Validate both build modes, fresh NVS,
+malformed preference, saved ON/OFF across reboot, no cleartext fallback,
+status JSON bounds, and browser controls. All hardware tests remain pending.

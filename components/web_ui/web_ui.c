@@ -20,6 +20,7 @@
 #include "wifi_link.h"
 #include "wifi_station.h"
 #include "remote_beast.h"
+#include "remote_wireguard.h"
 #include "ownship.h"
 #include "nvs.h"
 #include <errno.h>
@@ -76,7 +77,9 @@ esp_err_t web_ui_status_get(httpd_req_t *req)
     if (traffic_ok && traffic.peak_range_valid)
         snprintf(range_json, sizeof(range_json), "%.1f", (double)traffic.peak_range_nm);
     else strcpy(range_json, "null");
-    char out[1600];
+    remote_wireguard_status_t vpn = {0};
+    remote_wireguard_get_status(&vpn);
+    char out[2200];
     int n = snprintf(out, sizeof(out),
        "{\"uptime_s\":%llu,\"aircraft\":%u,\"sample_sps\":%lu,"
        "\"uptime_ms\":%llu,\"accepted_messages\":%s,\"peak_range_nm\":%s,"
@@ -93,7 +96,11 @@ esp_err_t web_ui_status_get(httpd_req_t *req)
        "\"beast_enabled\":%s,\"beast_connected\":%s,\"beast_sent\":%lu,"
        "\"beast_dropped\":%lu,\"beast_attempts\":%lu,\"beast_failures\":%lu,"
        "\"beast_reconnects\":%lu,\"beast_discarded_offline\":%lu,"
-       "\"beast_last_send_uptime_s\":%lu,\"beast_queued\":%lu,\"beast_last_socket_error\":%d}",
+       "\"beast_last_send_uptime_s\":%lu,\"beast_queued\":%lu,\"beast_last_socket_error\":%d,"
+       "\"wg_supported\":%s,\"wg_enabled\":%s,\"wg_connected\":%s,\"wg_configured\":%s,"
+       "\"wg_remote_web_supported\":%s,\"wg_state\":\"%s\",\"wg_last_error\":%ld,"
+       "\"wg_attempts\":%lu,\"wg_reconnects\":%lu,\"wg_last_handshake\":%lld,"
+       "\"wg_tunnel_ip\":\"%s\",\"wg_endpoint_ip\":\"%s\"}",
        (unsigned long long)(esp_timer_get_time() / 1000000),
        (unsigned)(s_aircraft_count ? s_aircraft_count() : 0u),
        (unsigned long)usb.measured_sps,
@@ -128,7 +135,11 @@ esp_err_t web_ui_status_get(httpd_req_t *req)
        (unsigned long)beast.connect_attempts, (unsigned long)beast.failures,
        (unsigned long)beast.reconnects, (unsigned long)beast.discarded_offline,
        (unsigned long)beast.last_send_uptime_s, (unsigned long)beast.queued,
-       beast.last_socket_error);
+       beast.last_socket_error,
+       vpn.supported?"true":"false", vpn.enabled?"true":"false", vpn.connected?"true":"false",
+       vpn.configured?"true":"false", vpn.remote_web_supported?"true":"false", vpn.state?vpn.state:"unknown",
+       (long)vpn.last_error, (unsigned long)vpn.attempts, (unsigned long)vpn.reconnects,
+       (long long)vpn.last_handshake, vpn.tunnel_ip, vpn.endpoint_ip);
     if (n < 0 || (size_t)n >= sizeof(out)) {
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Snapshot overflow");
     }

@@ -81,7 +81,7 @@
 #include "remote_beast.h"
 #include "web_ui.h"
 #include "device_security.h"
-#ifdef CONFIG_ADSBIN_REMOTE_ENABLE
+#ifdef CONFIG_ADSBIN_REMOTE_WIREGUARD
 #include "remote_wireguard.h"
 #endif      // open SoftAP on the on-board C6 (esp-hosted, S10)
 #include "status.h"         // LEDs + temperature watchdog
@@ -1424,11 +1424,9 @@ esp_err_t adsbin_app_start(void)
         .task_priority       = ADSBIN_PRIO_SINKS,
         .task_core_id        = ADSBIN_CORE_DECODE,
     };
-#ifdef CONFIG_ADSBIN_REMOTE_ENABLE
 #ifdef CONFIG_ADSBIN_REMOTE_WIREGUARD
     esp_err_t wg_err = remote_wireguard_start();
     if (wg_err != ESP_OK) ESP_LOGW(TAG, "WireGuard start failed: %s", esp_err_to_name(wg_err));
-#endif
 #endif
 #if defined(CONFIG_ADSBIN_REMOTE_ENABLE) || defined(CONFIG_ADSBIN_WEB_HTTP_CONFIG)
     esp_err_t beast_err = remote_beast_start();

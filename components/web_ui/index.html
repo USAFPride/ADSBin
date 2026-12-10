@@ -106,7 +106,9 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 <div class="panel"><h2>VPN configuration</h2>
 <div class="row"><div><label for="vpnProtocol">VPN protocol</label><select id="vpnProtocol"><option value="wireguard" selected>WireGuard</option></select><p class="small">WireGuard is the initial protocol. Additional protocols may be added in future releases.</p></div></div>
 <div id="wireguardConfig"><h2 style="margin-top:20px">WireGuard client</h2>
-<div class="notice">Credentials are stored in the development vault and never displayed after saving. WireGuard tunnel activation is not yet implemented.</div>
+<p id="wgRuntimeStatus" class="small" role="status">Waiting for VPN status…</p>
+<label><input type="checkbox" id="wgEnable" disabled> Enable WireGuard on next boot</label>
+<div class="notice">Credentials are stored in the development vault and never displayed after saving. VPN changes apply after reboot. VPN-capable test firmware never forwards Beast traffic over plaintext Wi-Fi, even when VPN is disabled.</div>
 <div class="row">
 <div><label for="wgPriv">Client private key</label><input id="wgPriv" type="password" autocomplete="off" placeholder="Base64 private key; blank keeps saved key"></div>
 <div><label for="wgPsk">Preshared key (optional)</label><input id="wgPsk" type="password" autocomplete="off" placeholder="Blank keeps saved key"></div><div><label for="wgPub">Server public key</label><input id="wgPub" type="text" autocomplete="off"></div>
@@ -255,14 +257,14 @@ document.querySelectorAll('nav button[data-tab]').forEach(button=>button.addEven
   if(button.dataset.tab==='map'){clearAircraftMapSnapshot();refreshMapOrigin().then(()=>refreshAircraft());}else{clearMapRadar();}
 }));
 function fmt(v){return v===null||v===undefined?'—':String(v)}
-let beastEnabled=false, beastConfigured=false, beastSaving=false;
+let beastEnabled=false, beastConfigured=false, beastSaving=false, wgSupported=false;
 function updateBeastButton(){
   $('beastToggle').disabled=beastSaving||!beastConfigured;
   $('beastToggle').textContent=!beastConfigured?'Save destination first':beastEnabled?'Disable forwarding':'Enable forwarding';
 }
 $('beastToggle').addEventListener('click',async ()=>{
  if(beastSaving||!beastConfigured)return;
- if(!beastEnabled && !confirm('Enable unencrypted Beast TCP forwarding to the configured LAN destination?'))return;
+ if(!beastEnabled && !confirm(wgSupported?'Enable VPN-only Beast forwarding?':'Enable unencrypted Beast TCP forwarding to the configured LAN destination?'))return;
  const target=beastEnabled?'0':'1';
  beastSaving=true;updateBeastButton();
  try{const saved=await saveSettings({beast_enabled:target},'networkSaveNotice','Beast forwarding setting saved.');
@@ -375,6 +377,7 @@ async function loadSettings(){
   $('wifiPass').placeholder='Wi-Fi password (8–63 chars)';
   $('wifiPassState').textContent=(config.wifi_password_configured?'Password saved; select field to replace. ':'No saved password. ')+
     'Stored in development vault; use test credentials only.';
+  $('wgEnable').checked=config.wg_enabled==='1';
   $('wgPriv').placeholder=config.wg_private_configured?'Private key saved; blank keeps existing':'Base64 private key';
   $('wgPsk').placeholder=config.wg_psk_configured?'Preshared key saved; blank keeps existing':'Optional base64 preshared key';
 
@@ -404,7 +407,7 @@ $('saveBeast').addEventListener('click',async ()=>{
     $('networkSaveNotice').textContent='Enter a Beast port between 1 and 65535.';return;
   }
   if(await saveSettings({beast_host:host,beast_port:port},
-    'networkSaveNotice','Beast destination saved. Auto-start applies unless manually disabled; destination changes apply on next connection.'))refresh();
+    'networkSaveNotice',wgSupported?'Beast destination saved. VPN destination IP changes require reboot.':'Beast destination saved. Auto-start applies unless manually disabled; destination changes apply on next connection.'))refresh();
 });
 $('testWifi').addEventListener('click',async ()=>{
   $('wifiTestStatus').textContent='Requesting Wi-Fi connection test…';
@@ -420,7 +423,8 @@ $('saveWireGuard').addEventListener('click',async()=>{
  if(key)payload.wg_private=key;
  if(psk)payload.wg_psk=psk;
  if((key||psk)&&!confirm('Store test WireGuard credentials in the reversible development vault over local HTTP?'))return;
- if(await saveSettings(payload,'wireguardSaveNotice')){$('wgPriv').value='';$('wgPsk').value='';await loadSettings();}
+ if(wgSupported)payload.wg_enabled=$('wgEnable').checked?'1':'0';
+ if(await saveSettings(payload,'wireguardSaveNotice','WireGuard settings saved. Reboot required; disabling VPN will stop remote access.')){$('wgPriv').value='';$('wgPsk').value='';await loadSettings();}
 });
 
 
@@ -774,7 +778,8 @@ function serviceStatus(id,tone,label){
 function dashboardUnavailable(){
  if(!$('map').hidden){clearAircraftMapSnapshot();$('mapStatus').textContent='Receiver status unavailable.';}
  previousMessageSample=null;
- for(const id of ['receiverHealth','wifiHealth','wgHealth','beastHealth','dashboardMlat'])serviceStatus(id,'muted','Unknown');
+ wgSupported=false;$('wgEnable').disabled=true;$('wgRuntimeStatus').textContent='Status unavailable';
+  for(const id of ['receiverHealth','wifiHealth','wgHealth','beastHealth','dashboardMlat'])serviceStatus(id,'muted','Unknown');
  $('overallHealth').className='state';$('overallHealth').textContent='Status unavailable';
  for(const id of ['aircraft','trackedAircraftCount','messageRate','maxRange','temp','tempF','uptime'])$(id).textContent='—';
 }
@@ -820,11 +825,19 @@ async function refresh(){
   serviceStatus('receiverHealth',!d.usb_present?'bad':!d.streaming?'bad':d.pll_locked===false?'bad':d.pll_locked!==true?'warn':'good',
     !d.usb_present?'Not detected':!d.streaming?'Stopped':d.pll_locked===false?'PLL not locked':d.pll_locked!==true?'Streaming · lock unknown':'Streaming');
   serviceStatus('wifiHealth',d.station_connected?'good':d.station_connecting?'warn':'bad',d.station_connected?'Connected':d.station_connecting?'Connecting':'Disconnected');
-  serviceStatus('wgHealth','muted','Not implemented');
+  wgSupported=d.wg_supported===true;
+   $('wgEnable').disabled=!wgSupported;
+   const wgLabels={unsupported:'Not available in this build',disabled:'Disabled',waiting_wifi:'Waiting for Wi-Fi',waiting_time:'Waiting for time',resolving:'Resolving DDNS',connecting:'Connecting',connected:'Connected',configuration_error:'Configuration error',dns_error:'DNS error',init_error:'Initialization error',connect_error:'Connection error',handshake_error:'Handshake unavailable'};
+   const wgLabel=d.wg_connected?'Connected':d.wg_state==='connected'?'Disconnected':(wgLabels[d.wg_state]||'Unknown');
+   serviceStatus('wgHealth',d.wg_state==='configuration_error'?'warn':!wgSupported||!d.wg_enabled?'muted':d.wg_connected?'good':'warn',wgLabel);
+   $('wgRuntimeStatus').textContent=wgLabel+' · active tunnel: '+(d.wg_tunnel_ip||'—')+' · resolved endpoint: '+(d.wg_endpoint_ip||'—')+
+    ' · last handshake: '+(d.wg_last_handshake>0?new Date(d.wg_last_handshake*1000).toLocaleString():'—')+
+    ' · attempts: '+fmt(d.wg_attempts)+' · reconnects: '+fmt(d.wg_reconnects)+' · last error: '+fmt(d.wg_last_error)+
+    ' · remote web capability: '+(d.wg_remote_web_supported?'enabled':'disabled');
   if(!beastSaving){beastConfigured=d.beast_configured===true;beastEnabled=d.beast_enabled===true;updateBeastButton();}
   serviceStatus('beastHealth',!d.beast_enabled?'muted':d.beast_connected?'good':'warn',!d.beast_enabled?'Disabled':d.beast_connected?'Connected':'Connecting');
   const failed=!d.usb_present||!d.streaming||d.pll_locked===false||(Number.isFinite(t)&&t>=95);
-  const degraded=!d.station_connected||(d.beast_enabled&&!d.beast_connected)||!Number.isFinite(t)||t>=80||d.pll_locked!==true;
+  const degraded=(d.wg_enabled&&!d.wg_connected)||d.wg_state==="configuration_error"||!d.station_connected||(d.beast_enabled&&!d.beast_connected)||!Number.isFinite(t)||t>=80||d.pll_locked!==true;
   $('overallHealth').className='state '+(failed?'err':degraded?'warn':'ok');
   $('overallHealth').textContent=failed?'Receiver issue':degraded?'Attention':'Operational';
   if(d.station_connected)$('wifiTestStatus').textContent='Wi-Fi connected. DHCP: '+d.station_ip+' · RSSI: '+d.station_rssi+' dBm';
