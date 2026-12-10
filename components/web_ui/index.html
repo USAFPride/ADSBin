@@ -51,7 +51,7 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}
 <div class="row">
 <div><label for="ssid">Wi-Fi SSID</label><input id="ssid" autocomplete="off" placeholder="Remote-site Wi-Fi"></div>
 <div><label for="wifiPass">Wi-Fi password</label><input id="wifiPass" type="password" autocomplete="new-password" placeholder="Enter a temporary test password (8–63 chars)"><p id="wifiPassState" class="small">Checking password setting…</p></div>
-<div><label for="beastHost">Beast destination IPv4</label><input id="beastHost" placeholder="198.51.100.20"></div>
+<div><label for="beastHost">Beast destination IPv4</label><input id="beastHost" placeholder="192.0.2.20"></div>
 <div><label for="beastPort">Beast TCP port</label><input id="beastPort" type="number" min="1" max="65535" value="30004"></div>
 </div><p class="small">Forwarding requires LAN or WireGuard reachability to the configured receiver.</p>
 <div class="panel"><h2>Beast forwarding to DietPi</h2><p id="beastState" class="small">Forwarding is disabled.</p><button id="beastToggle" class="primary" type="button">Enable forwarding</button><p class="small">Trusted LAN bench test only. This transmits validated aircraft frames to the saved Beast TCP destination. Timestamp is zero; not suitable for MLAT.</p></div><p id="networkSaveNotice" class="small"></p><p id="wifiTestStatus" class="small">Wi-Fi station test not started.</p><button id="testWifi" class="primary" type="button">Test Wi-Fi connection</button> <button id="saveNetwork" class="primary" type="button">Save settings</button>
