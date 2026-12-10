@@ -30,3 +30,14 @@ components/web_ui/*.pem
 /*.pem
 /build-validation-*/
 /sdkconfig.validation.*
+
+
+# Local bench captures, device exports and deployment credentials.
+/log.adsbin.*
+/overnight_logs/
+*.pcap
+*.pcapng
+*.conf.local
+.env
+.env.local
+/device-config*.json

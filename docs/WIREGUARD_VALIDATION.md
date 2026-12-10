@@ -110,3 +110,14 @@ as ESP_FAIL. Compile the managed component consistently with three slots
 (tunnel, Beast and optional management /32); keep ingress and source-route
 restrictions intact. VPN validation checks the actual compile commands.
 A gateway UDP firewall exception may separately be required on isolated VLANs.
+
+### VPN bench resource and privacy checks
+
+The VPN overlay allocates 24 lwIP sockets and caps HTTP clients at eight
+with LRU eviction. Browser status polling is single-flight. This is headroom,
+not proof of leak-free operation; validate repeated refreshes and reconnects.
+Quiet mode disables legacy debug/GDL90 output (including UDP and UAT weather),
+while retaining setup AP, traffic table, Beast and RF diagnostics.
+Never commit real deployment hostnames, addresses, coordinates, feeder IDs,
+credentials, device exports or raw logs. Use synthetic examples and redact
+serial and downloaded diagnostics before sharing. Keep captures local.

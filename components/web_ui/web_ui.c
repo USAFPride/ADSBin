@@ -586,6 +586,10 @@ esp_err_t web_ui_start(size_t (*aircraft_count)(void), traffic_handle_t traffic)
     config.recv_wait_timeout = 5;
     config.send_wait_timeout = 5;
     config.lru_purge_enable = true;
+#ifdef CONFIG_ADSBIN_REMOTE_WIREGUARD
+    /* Bound HTTP clients independently of the larger shared lwIP socket pool. */
+    config.max_open_sockets = 8;
+#endif
     esp_err_t err = httpd_start(&s_server, &config);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "HTTP server start failed: %s", esp_err_to_name(err));

@@ -43,7 +43,8 @@ menu "ADSBin"
         help
             Temporary VPN bench diagnostic option. Does not disable aircraft
             decoding, web map, Beast forwarding, or RF/USB diagnostics.
-            Does not change the stored sink preference.
+            Suppresses debug, wired and UDP GDL90, including UAT weather relay.
+            Does not change the stored sink preference or early AP+STA setup.
 
     config ADSBIN_AP_CHANNEL
         int "WiFi SoftAP channel"

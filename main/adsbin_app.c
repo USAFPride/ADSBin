@@ -514,6 +514,7 @@ static void build_978_pipeline(void)
 
     // The weather sink relays 0x07 to the wired CDC link (always) and UDP (if the
     // C6 AP came up and the UDP transport exists).
+#ifndef CONFIG_ADSBIN_QUIET_SERIAL_TRAFFIC
     const sink_uat_weather_cfg_t wcfg = {
         .cdc = s_cdc_transport,
         .udp = s_udp_transport,   // NULL if WiFi never came up — CDC-only then.
@@ -523,6 +524,7 @@ static void build_978_pipeline(void)
         // demod978 still runs (UAT traffic still works); only weather is lost.
     }
 
+#endif
     // Launch the two Core-1 glue tasks.
     s_uat_tasks_run = true;
     xTaskCreatePinnedToCore(uat_decode_task, "adsbin_uatdec",
@@ -1323,8 +1325,8 @@ esp_err_t adsbin_app_start(void)
     }
 
 #ifdef CONFIG_ADSBIN_QUIET_SERIAL_TRAFFIC
-    /* Keep RF/USB diagnostics and the traffic table; suppress only wired publishers. */
-    sink_map &= ~(ADSBIN_SINK_DEBUG | ADSBIN_SINK_GDL90);
+    /* Keep AP+STA setup, RF/USB diagnostics, traffic table and Beast; suppress legacy publishers. */
+    sink_map &= ~(ADSBIN_SINK_DEBUG | ADSBIN_SINK_GDL90 | ADSBIN_SINK_WIFI);
     ESP_LOGI(TAG, "Serial aircraft traffic and GDL90 publishers disabled for VPN testing");
 #endif
 

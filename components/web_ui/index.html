@@ -193,7 +193,7 @@ $('landingLogin').addEventListener('click',()=>{
  else{$('authPass').value='';$('authConfirm').value='';}
 });
 function showAuth(configured,msg='') {
-  for(const id of ['wgPriv','wgPsk','wgPub'])$(id).value='';
+  for(const id of ['wgPriv','wgPsk','wgPub']){const el=$(id);el.value='';el.placeholder='';delete el.dataset.saved;}
   $('otaFile').value='';$('otaFile').disabled=true;$('otaUpload').disabled=true;$('otaConfirm').disabled=true;$('otaNotice').textContent='';$('otaStatus').textContent='Select Check update status.';
   systemDiagData=null;$('systemDownload').disabled=true;$('systemDiagOut').textContent='Select Refresh diagnostics.';$('systemReboot').disabled=false;$('systemRebootNotice').textContent='';
  authenticated=false;
@@ -343,6 +343,19 @@ $('beastToggle').addEventListener('click',async ()=>{
  if(saved)beastEnabled=target==='1';}finally{beastSaving=false;updateBeastButton();refresh();}
 });
 let wifiPasswordSaved=false;
+const wgKeyMask='********';
+const wgKeyIds=['wgPriv','wgPsk','wgPub'];
+function displayWgKey(id,saved){
+ const el=$(id);el.value='';el.type='password';
+ el.dataset.saved=saved?'1':'0';
+ el.placeholder=saved?wgKeyMask:'';
+}
+function replacementWgKey(id){return $(id).value.trim();}
+for(const id of wgKeyIds){
+ const el=$(id);
+ el.addEventListener('focus',()=>{el.placeholder='';});
+ el.addEventListener('blur',()=>{el.placeholder=el.dataset.saved==='1'?wgKeyMask:'';});
+}
 const wifiPasswordMask='************';
 $('wifiPass').addEventListener('focus',()=>{if(wifiPasswordSaved && $('wifiPass').value===wifiPasswordMask){$('wifiPass').value='';$('wifiPass').type='password';}});
 $('wifiPass').addEventListener('blur',()=>{if(wifiPasswordSaved && !$('wifiPass').value){$('wifiPass').type='text';$('wifiPass').value=wifiPasswordMask;}});
@@ -450,9 +463,9 @@ async function loadSettings(){
   $('wifiPassState').textContent=(config.wifi_password_configured?'Password saved; select field to replace. ':'No saved password. ')+
     'Stored in development vault; use test credentials only.';
   $('wgEnable').checked=config.wg_enabled==='1';
-  $('wgPub').placeholder=config.wg_public_configured?'Public key saved; blank keeps existing':'Base64 server public key';
-  $('wgPriv').placeholder=config.wg_private_configured?'Private key saved; blank keeps existing':'Base64 private key';
-  $('wgPsk').placeholder=config.wg_psk_configured?'Preshared key saved; blank keeps existing':'Optional base64 preshared key';
+  displayWgKey('wgPub',!!config.wg_public_configured);
+  displayWgKey('wgPriv',!!config.wg_private_configured);
+  displayWgKey('wgPsk',!!config.wg_psk_configured);
 
  }catch(e){
   $('networkSaveNotice').textContent='Unable to load saved settings: '+e.message;
@@ -493,7 +506,8 @@ $('testWifi').addEventListener('click',async ()=>{
 $('saveWireGuard').addEventListener('click',async()=>{
  if(!wgSupported||$('wgEnable').disabled){$('wireguardSaveNotice').textContent='VPN status unavailable; retry after status loads.';return;}
  const payload={wg_endpoint:$('wgEndpoint').value.trim(),wg_ip:$('wgIP').value.trim(),wg_port:$('wgPort').value.trim(),wg_mgmt_ip:$('wgMgmt').value.trim()};
- const key=$('wgPriv').value.trim(),psk=$('wgPsk').value.trim(),pub=$('wgPub').value.trim();
+ const key=replacementWgKey('wgPriv'),psk=replacementWgKey('wgPsk'),pub=replacementWgKey('wgPub');
+ if([key,psk,pub].some(v=>v===wgKeyMask)){$('wireguardSaveNotice').textContent='Enter a real replacement key or leave blank.';return;}
  if(pub)payload.wg_public=pub;
  if(key)payload.wg_private=key;
  if(psk)payload.wg_psk=psk;
@@ -858,8 +872,10 @@ function dashboardUnavailable(){
  $('overallHealth').className='state';$('overallHealth').textContent='Status unavailable';
  for(const id of ['aircraft','trackedAircraftCount','messageRate','maxRange','temp','tempF','uptime'])$(id).textContent='—';
 }
+let statusRefreshing=false;
 async function refresh(){
- if(!authenticated)return;
+ if(!authenticated||statusRefreshing)return;
+ statusRefreshing=true;
  const session=mapSession,revision=mlatRevision;
  try{
   const r=await fetch('/api/status',{cache:'no-store'});
@@ -926,6 +942,7 @@ async function refresh(){
    ' · last successful send: '+(d.beast_last_send_uptime_s ? (d.uptime_s-d.beast_last_send_uptime_s)+' seconds ago' : 'not yet');
   $('raw').textContent=JSON.stringify(d,null,2);
  }catch(err){if(!authenticated||session!==mapSession)return;$('state').textContent='Web link unavailable';$('state').className='state err';dashboardUnavailable();beastConfigured=false;updateBeastButton();if(!mlatSaving&&revision===mlatRevision){mlatEnabled=null;mlatSupported=false;mlatConfigured=false;renderMlatControl();}$('tunerStatus').textContent='Status unavailable';$('temp').textContent='—';$('tempState').textContent='Unavailable';$('tempState').style.color='';}
+ finally{statusRefreshing=false;}
 }
 authState();
 </script></body></html>
