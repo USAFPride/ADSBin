@@ -30,21 +30,11 @@ menu "ADSBin"
             Enable if the LED lights when the GPIO is driven LOW.
 
     config ADSBIN_AP_SSID
-        string "WiFi SoftAP SSID (ForeFlight link)"
+        string "WiFi setup AP SSID"
         default "ADSBin"
         help
             Name of the OPEN (no-password) WiFi network the on-board ESP32-C6
-            broadcasts. A tablet running ForeFlight joins this network and
-            receives GDL90 traffic over UDP :4000. Hard-set here per board.
-
-    config ADSBIN_QUIET_SERIAL_TRAFFIC
-        bool "Suppress serial aircraft traffic and GDL90 publishers"
-        default n
-        help
-            Temporary VPN bench diagnostic option. Does not disable aircraft
-            decoding, web map, Beast forwarding, or RF/USB diagnostics.
-            Suppresses debug, wired and UDP GDL90, including UAT weather relay.
-            Does not change the stored sink preference or early AP+STA setup.
+            broadcasts for receiver setup and local management.
 
     config ADSBIN_AP_CHANNEL
         int "WiFi SoftAP channel"
@@ -59,8 +49,7 @@ menu "ADSBin"
         default 4
         range 1 8
         help
-            How many devices may associate at once. Keep small: the link exists
-            to feed one or two tablets, not to be a general hotspot.
+            How many devices may associate for receiver setup and management.
 
     # ─────────────────────────────────────────────────────────────────────────
     #  GPS (u-blox MAX-M10S) — OPTIONAL live ownship position + clock discipline
@@ -136,7 +125,7 @@ menu "Remote ADS-B receiver (experimental)"
         depends on ADSBIN_REMOTE_ENABLE
     config ADSBIN_REMOTE_HOST
         string "Beast destination IPv4 (LAN test only)"
-        default "198.51.100.20"
+        default "192.0.2.20"
         depends on ADSBIN_REMOTE_ENABLE
     config ADSBIN_REMOTE_PORT
         int "Beast TCP port"

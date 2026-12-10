@@ -121,3 +121,13 @@ while retaining setup AP, traffic table, Beast and RF diagnostics.
 Never commit real deployment hostnames, addresses, coordinates, feeder IDs,
 credentials, device exports or raw logs. Use synthetic examples and redact
 serial and downloaded diagnostics before sharing. Keep captures local.
+
+### Standalone receiver cleanup, stage 1
+
+The application no longer constructs or runs legacy publishers, serial or UDP
+GDL90 transports, or weather relays. Setup AP/STA startup is independent of
+legacy sink preferences. UAT aircraft decoding and ring draining remain pending
+a separate scope decision; receiver reference position, GPS timing and bench
+injection are retained until their dependencies are audited. Legacy source files
+and configuration migration are separate cleanup stages. External hotspot testing
+is not an independently recorded hardware result.

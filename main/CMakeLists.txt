@@ -21,7 +21,6 @@ idf_component_register(
         modes_decode    # Mode-S / ADS-B decoder (Core 1)
         uat_decode      # UAT message decoder (Core 1, weather path)
         traffic         # ICAO-keyed traffic table (Core 1)
-        sinks           # output sink registry + USB-CDC/UDP transport + sinks (incl. weather)
         remote_beast    # Remote Beast TCP feed
         wifi_link       # open SoftAP on the on-board C6 (esp-hosted, S10)
         device_security # local authentication and physical reset

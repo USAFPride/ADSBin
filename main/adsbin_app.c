@@ -19,15 +19,14 @@
  *                                                 │
  *     ┌───────────────────────────────────────────┘
  *     ▼  DECODE GLUE TASK (Core 1, owned here)
- *   modes_decode_frame() ──► adsb_msg_t ──► msg_queue ──► sink_feed_msg()
+ *   modes_decode_frame() ──► adsb_msg_t ──► msg_queue
  *                                                       └► status_notify_traffic()
  *                                                 │
  *     ┌───────────────────────────────────────────┘
  *     ▼  TRAFFIC GLUE TASK (Core 1, owned here)
  *   traffic_ingest() + ~1 Hz traffic_age()
  *
- *   Two further Core-1 helpers main owns:
- *     - the sinks publisher task (created inside sinks_start()), and
+ *   Additional Core-1 helper main owns:
  *     - the +INJECT console reader (this file), which lets the Python bench feed
  *       canned Mode-S frames into the *real* decode path over USB-CDC.
  *
@@ -71,11 +70,6 @@
 #include "modes_decode.h"   // Mode-S / ADS-B decoder (Core 1)
 #include "uat_decode.h"     // UAT message decoder (Core 1, weather path)
 #include "traffic.h"        // traffic table manager (Core 1)
-#include "sinks.h"          // sink registry + publisher
-#include "sink_transport.h" // USB-CDC + UDP byte transports for the sinks
-#include "sink_debug.h"     // human-readable debug sink
-#include "sink_gdl90.h"     // GDL90 sink
-#include "sink_uat_weather.h" // GDL90 0x07 FIS-B weather relay sink
 #include "wifi_link.h"
 #include "wifi_station.h"
 #include "remote_beast.h"
@@ -166,7 +160,6 @@ static void rf_diag_task(void *arg)
  *  Pipeline cadence / sizing knobs.
  * ─────────────────────────────────────────────────────────────────────────── */
 #define ADSBIN_AGE_INTERVAL_US     (1000000)   /**< traffic_age() cadence (~1 Hz).  */
-#define ADSBIN_PUBLISH_INTERVAL_MS (1000)      /**< sinks publish / GDL90 Heartbeat.*/
 #define ADSBIN_DECODE_POP_TICKS    portMAX_DELAY /**< block on the frame queue.     */
 #define ADSBIN_TRAFFIC_POP_MS      100         /**< msg-queue poll so age can run.  */
 #define ADSBIN_INJECT_MAX_LINE     80          /**< longest +INJECT line we accept. */
@@ -183,14 +176,8 @@ static size_t web_ui_aircraft_count(void)
 {
     return s_traffic ? traffic_count(s_traffic) : 0u;
 }
-static sink_transport_t  s_cdc_transport;     /**< Shared USB-CDC byte transport.  */
-static sink_transport_t  s_udp_transport;     /**< Optional UDP-broadcast transport.*/
-static sink_handle_t     s_sink_debug;        /**< Optional debug sink.            */
-static sink_handle_t     s_sink_gdl90;        /**< Optional GDL90 sink (USB-CDC).  */
-static sink_handle_t     s_sink_gdl90_wifi;   /**< Optional GDL90 sink (WiFi/UDP). */
 
 /* ── 978 UAT / weather path state (built on demand when a 978 dongle appears) ── */
-static sink_uat_weather_t s_sink_weather;     /**< FIS-B weather relay sink.       */
 static volatile bool      s_978_built;        /**< true once the 978 pipeline is up.*/
 static TaskHandle_t       s_uat_decode_task;  /**< Core-1 UAT decode glue task.    */
 static TaskHandle_t       s_uat_uplink_task;  /**< Core-1 weather uplink glue task.*/
@@ -276,10 +263,6 @@ static void decode_task(void *arg)
             ESP_LOGW(TAG, "msg_queue full; dropping ICAO %06" PRIX32, adsb_icao_get(&msg));
         }
 
-        // (b) Per-message fan-out (e.g. verbose sink_debug "MSG ..." lines). Only
-        //     sinks that implement feed_msg act on this; the rest ignore it.
-        sink_feed_msg(&msg);
-
         // (c) Heartbeat: flash the TRAFFIC LED on a fresh position fix only, so
         //     the LED genuinely means "I just resolved an aircraft's position".
         if (msg.has_position) {
@@ -349,7 +332,7 @@ static void traffic_task(void *arg)
  *        ├─ uat_frame_queue (uat_frame_t) ─► UAT DECODE GLUE (Core 1)
  *        │     └─ uat_decode_adsb ─► adsb_msg_t ─► msg_queue (SHARED with 1090!)
  *        └─ uat_uplink_ring (uat_uplink_t) ─► UPLINK GLUE (Core 1)
- *              └─ uat_decode_uplink (validate) ─► sink_uat_weather_feed ─► GDL90 0x07
+ *              └─ discard unsupported uplinks
  *
  *  UAT traffic therefore merges into the SAME traffic table as 1090 with no extra
  *  plumbing; only the FIS-B weather uplink is a distinct output.
@@ -360,7 +343,7 @@ static void traffic_task(void *arg)
  *
  * Identical in shape to decode_task: it pops a candidate UAT frame, decodes it to
  * the shared adsb_msg_t, and fans it out exactly like a 1090 message (msg_queue +
- * sink_feed_msg + traffic LED), so UAT aircraft populate the one traffic table.
+ * traffic LED), so UAT aircraft populate the one traffic table.
  */
 static void uat_decode_task(void *arg)
 {
@@ -393,9 +376,6 @@ static void uat_decode_task(void *arg)
                      adsb_icao_get(&msg));
         }
 
-        // (b) Per-message sink fan-out (verbose debug etc.), as for 1090.
-        sink_feed_msg(&msg);
-
         // (c) Heartbeat the TRAFFIC LED on a fresh UAT position fix.
         if (msg.has_position) {
             status_notify_traffic();
@@ -406,12 +386,11 @@ static void uat_decode_task(void *arg)
 }
 
 /**
- * @brief Core-1 weather glue: drain the uplink ring, validate, relay as 0x07.
+ * @brief Core-1 UAT glue: drain unsupported uplink frames.
  *
  * The uplink frames are large (432 B) and infrequent, so they arrive by reference
  * through a no-split ring. We validate the header (never relay garbage to the EFB)
- * then hand the frame to the weather sink, which frames it as GDL90 Uplink Data
- * and writes it to both transports. The borrowed ring item is returned promptly.
+ * then discard unsupported uplinks. The borrowed ring item is returned promptly.
  */
 static void uat_uplink_task(void *arg)
 {
@@ -426,16 +405,7 @@ static void uat_uplink_task(void *arg)
             continue;   // timeout: re-check the run flag and loop.
         }
 
-        // Light header validation so a malformed buffer never reaches ForeFlight.
-        uat_result_t r = uat_decode_uplink(up->payload, up->payload_len,
-                                           up->rx_time_us, NULL);
-        if (r == UAT_OK && s_sink_weather) {
-            // Relay as GDL90 Uplink Data (0x07) over USB-CDC + UDP.
-            sink_uat_weather_feed(s_sink_weather, up);
-        } else if (r != UAT_OK) {
-            ESP_LOGV(TAG, "uplink validate drop: %d", (int)r);
-        }
-
+        // Discard unsupported uplinks while retaining UAT aircraft reception.
         // Return the borrowed ring item — never retain up->payload past this.
         vRingbufferReturnItem(s_pipeline.uat_uplink_ring, up);
     }
@@ -512,19 +482,6 @@ static void build_978_pipeline(void)
     // The UAT decoder is stateless; init just validates.
     uat_decode_init(NULL);
 
-    // The weather sink relays 0x07 to the wired CDC link (always) and UDP (if the
-    // C6 AP came up and the UDP transport exists).
-#ifndef CONFIG_ADSBIN_QUIET_SERIAL_TRAFFIC
-    const sink_uat_weather_cfg_t wcfg = {
-        .cdc = s_cdc_transport,
-        .udp = s_udp_transport,   // NULL if WiFi never came up — CDC-only then.
-    };
-    if (sink_uat_weather_create(&wcfg, &s_sink_weather) != ESP_OK) {
-        ESP_LOGW(TAG, "weather sink create failed - uplink relay disabled");
-        // demod978 still runs (UAT traffic still works); only weather is lost.
-    }
-
-#endif
     // Launch the two Core-1 glue tasks.
     s_uat_tasks_run = true;
     xTaskCreatePinnedToCore(uat_decode_task, "adsbin_uatdec",
@@ -549,7 +506,7 @@ static void build_978_pipeline(void)
 /**
  * @brief Tear down the 978 pipeline when the weather dongle is unplugged.
  *
- * Stops the demod + glue tasks and destroys the weather sink, leaving the 1090
+ * Stops the demod + glue tasks, leaving the 1090
  * path completely untouched. The IQ ring belongs to usb_rtlsdr (it idles when the
  * dongle is gone), so we only release what main owns.
  */
@@ -567,10 +524,6 @@ static void teardown_978_pipeline(void)
     s_uat_decode_task = NULL;
     s_uat_uplink_task = NULL;
 
-    if (s_sink_weather) {
-        sink_uat_weather_destroy(s_sink_weather);
-        s_sink_weather = NULL;
-    }
     demod978_deinit();
 
     if (s_pipeline.uat_frame_queue) {
@@ -1166,18 +1119,13 @@ esp_err_t adsbin_app_start(void)
      * ~4.8 MB/s when wifi_link_start_ap() issues its RPCs, the call HANGS (the C6
      * coprocessor RPC never completes) and the "ADSBin" AP never appears — so a
      * tablet can never connect. Doing it here, while the bus is quiet, lets the AP
-     * come up cleanly; the SDRs then start a moment later. The UDP GDL90 transport
-     * is still created later (§5b) once the pipeline + sinks exist. Best-effort:
-     * any failure is non-fatal, exactly as the original §5b block. */
-    uint32_t sink_map_early = cfg.sink_map;
-    if (sink_map_early == ADSBIN_SINK_NONE) {
-        sink_map_early = ADSBIN_SINK_DEBUG | ADSBIN_SINK_GDL90 | ADSBIN_SINK_WIFI;
-    }
+     * come up cleanly; the SDRs then start a moment later. Wi-Fi setup is
+     * independent of data publishers. Failure is non-fatal. */
 #ifdef CONFIG_ADSBIN_REMOTE_ENABLE
     esp_err_t station_err = wifi_station_start();
     if (station_err != ESP_OK) ESP_LOGW(TAG, "STA start failed: %s", esp_err_to_name(station_err));
 #else
-    if (sink_map_early & ADSBIN_SINK_WIFI) {
+    {
         const wifi_link_ap_cfg_t apcfg_early = {
             .ssid        = CONFIG_ADSBIN_AP_SSID,
             .channel     = CONFIG_ADSBIN_AP_CHANNEL,
@@ -1297,141 +1245,7 @@ esp_err_t adsbin_app_start(void)
         traffic_set_ownship(s_traffic, ref);
     }
 
-    /* ── 5. sinks (Core 1) ──────────────────────────────────────────────────
-     * Bind the registry to the traffic table, build the shared USB-CDC transport,
-     * then construct/register the sinks the config's sink_map asks for. */
-    err = sinks_init(s_traffic);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "sinks_init failed: %s", esp_err_to_name(err));
-        return err;
-    }
-
-    // One USB-CDC transport shared by both sinks (binary-clean; the debug text and
-    // GDL90 byte stream coexist on the one USB-C link).
-    err = sink_transport_usb_cdc_create(NULL, &s_cdc_transport);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "sink_transport_usb_cdc_create failed: %s", esp_err_to_name(err));
-        return err;
-    }
-
-    // Honour the configured sink map. Default (no bits set) lights up debug +
-    // GDL90 on the wired USB-C link AND GDL90 broadcast over the C6 SoftAP, so a
-    // fresh box is bench-observable and ForeFlight-ready out of the box. The WiFi
-    // bring-up below is non-fatal, so a board with no working C6 still falls back
-    // cleanly to the two wired sinks.
-    uint32_t sink_map = cfg.sink_map;
-    if (sink_map == ADSBIN_SINK_NONE) {
-        sink_map = ADSBIN_SINK_DEBUG | ADSBIN_SINK_GDL90 | ADSBIN_SINK_WIFI;
-    }
-
-#ifdef CONFIG_ADSBIN_QUIET_SERIAL_TRAFFIC
-    /* Keep AP+STA setup, RF/USB diagnostics, traffic table and Beast; suppress legacy publishers. */
-    sink_map &= ~(ADSBIN_SINK_DEBUG | ADSBIN_SINK_GDL90 | ADSBIN_SINK_WIFI);
-    ESP_LOGI(TAG, "Serial aircraft traffic and GDL90 publishers disabled for VPN testing");
-#endif
-
-    if (sink_map & ADSBIN_SINK_DEBUG) {
-        const sink_debug_cfg_t dcfg = {
-            .transport    = s_cdc_transport,
-            .verbose      = false,   // per-message "MSG ..." off by default
-            .clear_screen = false,   // raw scroll so the bench parses every block
-        };
-        err = sink_debug_create(&dcfg, &s_sink_debug);
-        if (err == ESP_OK) {
-            sinks_register(s_sink_debug);
-        } else {
-            ESP_LOGW(TAG, "sink_debug_create failed: %s", esp_err_to_name(err));
-        }
-    }
-
-    if (sink_map & ADSBIN_SINK_GDL90) {
-        const sink_gdl90_cfg_t gcfg = {
-            .transport             = s_cdc_transport,
-            .emit_ownship_report   = true,   // emit 0x0A when an ownship fix exists
-            .max_targets_per_cycle = 0,      // no per-cycle cap
-        };
-        err = sink_gdl90_create(&gcfg, &s_sink_gdl90);
-        if (err == ESP_OK) {
-            // Do NOT seed a per-sink ownship: the sink's cached ownship takes
-            // precedence over the live publisher value, so seeding it would freeze
-            // the Ownship Report and starve out live GPS fixes. Instead the sink
-            // relies SOLELY on the publisher-supplied snapshot (sinks reads fresh
-            // ownship_get() each cycle), which lets manual AND live-GPS references
-            // flow through identically. This is the single-ownship-authority rule.
-            sinks_register(s_sink_gdl90);
-        } else {
-            ESP_LOGW(TAG, "sink_gdl90_create failed: %s", esp_err_to_name(err));
-        }
-    }
-
-    /* ── 5b. WiFi / UDP GDL90 sink (optional, best-effort) ──────────────────
-     * The wired sinks above are the source of truth; this block adds a SECOND
-     * GDL90 sink that broadcasts over the on-board C6's open SoftAP so a tablet
-     * running ForeFlight receives the same frames on UDP :4000. EVERY failure
-     * here is non-fatal: WiFi is a bonus, never a precondition for decoding, so
-     * we log and continue, leaving the USB-CDC path fully intact. */
-#ifndef CONFIG_ADSBIN_REMOTE_ENABLE
-    if (sink_map & ADSBIN_SINK_WIFI) {
-        // Stand up the open AP on the C6. SSID/channel/max-clients come from the
-        // project Kconfig (menu "ADSBin"); authmode is fixed OPEN inside wifi_link
-        // (no password — ForeFlight just joins). NVS is already initialised by
-        // config_init() in adsbin_app_init(), so wifi_link must NOT re-init it.
-        const wifi_link_ap_cfg_t apcfg = {
-            .ssid        = CONFIG_ADSBIN_AP_SSID,
-            .channel     = CONFIG_ADSBIN_AP_CHANNEL,
-            .max_clients = CONFIG_ADSBIN_AP_MAX_CLIENTS,
-        };
-        /* Idempotent: the AP was already brought up early (before streaming) to
-         * avoid the C6-RPC hang; this returns ESP_OK without re-initialising. We
-         * still call it so a board where the early attempt was skipped/failed gets
-         * a second chance, then build the UDP transport on top. */
-        esp_err_t werr = wifi_link_start_ap(&apcfg);
-        if (werr != ESP_OK) {
-            // C6 link down / esp-hosted not ready: drop the whole WiFi path but
-            // keep decoding + the wired sinks alive.
-            ESP_LOGW(TAG, "wifi_link_start_ap failed (%s) - WiFi sink disabled, "
-                          "wired path unaffected", esp_err_to_name(werr));
-        } else {
-            // AP is up — build the UDP-broadcast transport (one datagram per GDL90
-            // frame, port 4000, the ForeFlight GDL90 listen port).
-            const sink_transport_udp_cfg_t ucfg = {
-                .port = 4000,
-            };
-            werr = sink_transport_udp_create(&ucfg, &s_udp_transport);
-            if (werr != ESP_OK) {
-                ESP_LOGW(TAG, "sink_transport_udp_create failed: %s",
-                         esp_err_to_name(werr));
-            } else {
-                // Same GDL90 encoder as the wired sink, pointed at the UDP
-                // transport — the transport seam means zero encoder changes.
-                const sink_gdl90_cfg_t wcfg = {
-                    .transport             = s_udp_transport,
-                    .emit_ownship_report   = true,   // emit 0x0A when ownship valid
-                    .max_targets_per_cycle = 0,      // no per-cycle cap
-                };
-                werr = sink_gdl90_create(&wcfg, &s_sink_gdl90_wifi);
-                if (werr == ESP_OK) {
-                    // Same single-ownship-authority rule as the wired sink: no
-                    // per-sink seed, so the WiFi sink also tracks the live ownship
-                    // (manual or GPS) via the publisher snapshot — keeping wired and
-                    // WiFi GDL90 ownership in lockstep with the central source.
-                    sinks_register(s_sink_gdl90_wifi);
-                } else {
-                    ESP_LOGW(TAG, "sink_gdl90_create (wifi) failed: %s",
-                             esp_err_to_name(werr));
-                }
-            }
-        }
-    }
-
-#endif /* no GDL90 Wi-Fi broadcast in remote mode */
-    // Spawn the Core-1 publisher (snapshots traffic + ownship every cycle).
-    const sinks_loop_cfg_t loop_cfg = {
-        .publish_interval_ms = ADSBIN_PUBLISH_INTERVAL_MS,
-        .task_stack_size     = 0,                  // component default
-        .task_priority       = ADSBIN_PRIO_SINKS,
-        .task_core_id        = ADSBIN_CORE_DECODE,
-    };
+    /* ── 5. Beast forwarding (Core 1) ───────────────────────────────── */
 #ifdef CONFIG_ADSBIN_REMOTE_WIREGUARD
     esp_err_t wg_err = remote_wireguard_start();
     if (wg_err != ESP_OK) ESP_LOGW(TAG, "WireGuard start failed: %s", esp_err_to_name(wg_err));
@@ -1441,12 +1255,6 @@ esp_err_t adsbin_app_start(void)
     if (beast_err != ESP_OK)
         ESP_LOGW(TAG, "Beast TCP sender start failed: %s", esp_err_to_name(beast_err));
 #endif
-    err = sinks_start(&loop_cfg);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "sinks_start failed: %s", esp_err_to_name(err));
-        return err;
-    }
-
     /* ── 6. status (Core 1) ─────────────────────────────────────────────────
      * LEDs + temperature watchdog. Reflect dongle presence on the power LED. */
     status_config_t scfg = status_cfg_from_kconfig();
@@ -1467,14 +1275,12 @@ esp_err_t adsbin_app_start(void)
      * Start the MAX-M10S GPS clock service. Mirrors the WiFi block's contract:
      * EVERY failure here is non-fatal — GPS is a bonus, never a precondition for
      * decoding. When the GPS RX pin is -1 (the default) gps_clock_start() is a
-     * no-op and the box runs exactly as a GPS-less board. A wired module promotes
-     * the ownship through the central ownship service, which the GDL90 sinks pick
-     * up via the publisher snapshot (see the no-seed note in the sink blocks). */
+     * no-op and the box runs exactly as a GPS-less board. */
     {
         esp_err_t gerr = gps_clock_start();
         if (gerr != ESP_OK) {
             ESP_LOGW(TAG, "gps_clock_start failed (%s) - GPS disabled, "
-                          "decode/ownship/sinks unaffected", esp_err_to_name(gerr));
+                          "decode/reference position unaffected", esp_err_to_name(gerr));
         }
     }
 
@@ -1514,9 +1320,7 @@ esp_err_t adsbin_app_start(void)
      * Cover the boot-with-two-dongles case: a 978-role dongle adopted during init
      * (before the event callback could fire) is picked up here. Late hotplug is
      * handled by usb_event_cb. build_978_pipeline() is idempotent and a no-op when
-     * no 978-role ring exists yet, so the single-dongle box skips it cleanly. The
-     * transports (CDC always, UDP if WiFi came up) already exist by this point, so
-     * the weather sink can bind to them. */
+     * no 978-role ring exists yet, so the single-dongle box skips it cleanly. */
     build_978_pipeline();
 
     BaseType_t diag_ok = xTaskCreatePinnedToCore(rf_diag_task, "adsbin_rf_diag",
@@ -1526,7 +1330,7 @@ esp_err_t adsbin_app_start(void)
         ESP_LOGW(TAG, "RF diagnostic task unavailable");
     }
 
-    ESP_LOGI(TAG, "pipeline up: usb->demod(core0) -> decode/traffic/sinks(core1)%s",
+    ESP_LOGI(TAG, "pipeline up: usb->demod(core0) -> decode/traffic/Beast(core1)%s",
              s_978_built ? " + 978 UAT/weather" : "");
 
     /* Best-effort: the web server never gates SDR reception. It is read-only
