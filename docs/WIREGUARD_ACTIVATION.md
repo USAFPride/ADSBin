@@ -63,3 +63,29 @@ Packet captures on an overlapping Wi-Fi subnet, tunnel loss/reconnect,
 TCP retransmission and interface index reuse are mandatory before claiming
 plaintext isolation. Runtime mode switching and obsolete Kconfig cleanup
 remain pending. Do not deploy remotely before validation.
+
+## Stage 4: DDNS recovery
+
+The monitor resolves the saved endpoint to IPv4 before every new connection
+cycle, outside the lwIP TCP/IP thread. The library receives a stable numeric
+endpoint for each session, avoiding asynchronous hostname callbacks racing
+with later attempts. DNS caching and record TTL are respected; a changed
+DDNS address is not guaranteed to be visible before TTL expiry. No public
+DNS resolver is hard-coded. Failed resolution, init or handshake uses
+exponential retry delay (5 to 60 seconds); success resets the delay.
+A peer with no valid recent handshake is treated as unavailable (180 seconds
+maximum age, with a small future-time tolerance). Existing interface lease
+and abortive TCP close rules are unchanged. Do not interpret this as an
+instantaneous reachability test; the old session may still have valid keys
+until rekey or freshness timeout. Validate DDNS IP changes and DNS outages
+with the real UDM Pro and measure recovery time.
+
+Remote maintenance is a separate routing requirement. The current HTTP
+policy still rejects VPN addresses and the peer only permits the Beast
+host /32. Merely adding a management AllowedIP and accepting a tunnel
+local address is insufficient: even TCP SYN-ACK must route through the
+VPN rather than the physical default. Before enabling management, implement
+and verify source-aware return routing, ingress identity and an explicit
+management source allowlist, plus UDM firewall policy. No HTTP auth checks
+are relaxed at this stage. Maintain physical recovery and use a dedicated
+disposable test peer; secure OTA and production provisioning are pending.

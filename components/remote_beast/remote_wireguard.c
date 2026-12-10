@@ -19,6 +19,7 @@
 #include "esp_wireguard.h"
 #include "wireguard_settings.h"
 #include "lwip/tcpip.h"
+#include "lwip/netdb.h"
 #include "lwip/inet.h"
 #include "lwip/sockets.h"
 #include "nvs.h"
@@ -30,6 +31,42 @@ static wireguard_config_t s_cfg = ESP_WIREGUARD_CONFIG_DEFAULT();
 static wireguard_settings_t s_settings;
 static TaskHandle_t s_task;
 static bool s_ntp_started;
+/* Keep a numeric endpoint for the library: resolve the saved DDNS name on
+ * the monitor task before every new session, never on the TCP/IP thread. */
+static char s_resolved_endpoint[16];
+#define WG_RETRY_MIN_MS 5000u
+#define WG_RETRY_MAX_MS 60000u
+#define WG_HANDSHAKE_MAX_AGE_S 180
+
+static esp_err_t resolve_endpoint(void)
+{
+    struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_DGRAM};
+    struct addrinfo *result = NULL;
+    int rc = getaddrinfo(s_settings.endpoint, NULL, &hints, &result);
+    if (rc != 0 || !result) {
+        if (result) freeaddrinfo(result);
+        return ESP_FAIL;
+    }
+    bool valid = false;
+    for (struct addrinfo *it = result; it; it = it->ai_next) {
+        if (it->ai_family != AF_INET || it->ai_addrlen < sizeof(struct sockaddr_in)) continue;
+        const struct sockaddr_in *a = (const struct sockaddr_in *)it->ai_addr;
+        uint32_t ip = ntohl(a->sin_addr.s_addr);
+        if (!ip || (ip >> 24) == 127 || (ip >> 28) >= 14) continue;
+        if (inet_ntop(AF_INET, &a->sin_addr, s_resolved_endpoint, sizeof(s_resolved_endpoint))) {
+            valid = true;
+            break;
+        }
+    }
+    freeaddrinfo(result);
+    return valid ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+
+static void retry_delay(uint32_t *delay_ms)
+{
+    vTaskDelay(pdMS_TO_TICKS(*delay_ms));
+    *delay_ms = *delay_ms >= WG_RETRY_MAX_MS / 2 ? WG_RETRY_MAX_MS : *delay_ms * 2;
+}
 static char s_destination[16];
 static uint32_t s_destination_ip;
 static portMUX_TYPE s_route_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -123,9 +160,17 @@ static void wg_on_tcpip(void *arg)
             } else if (call->result == ESP_OK) call->result = ESP_ERR_INVALID_STATE;
         }
         break;
-    case WG_PEER:
+    case WG_PEER: {
         call->result = s_ctx.netif ? esp_wireguard_peer_is_up(&s_ctx) : ESP_ERR_INVALID_STATE;
+        time_t handshake = 0;
+        if (call->result == ESP_OK) {
+            call->result = esp_wireguard_latest_handshake(&s_ctx, &handshake);
+            time_t now = time(NULL);
+            if (call->result == ESP_OK && (handshake > now + 5 || now - handshake > WG_HANDSHAKE_MAX_AGE_S))
+                call->result = ESP_ERR_TIMEOUT;
+        }
         break;
+    }
     case WG_DISCONNECT:
         /* Upstream restores the saved default unconditionally. We never set
          * a VPN default; retain the current physical default instead. */
@@ -151,6 +196,7 @@ static void wg_monitor_task(void *arg)
 {
     (void)arg;
     bool initialized = false;
+    uint32_t retry_ms = WG_RETRY_MIN_MS;
     for (;;) {
         if (!wifi_station_is_connected()) {
             vTaskDelay(pdMS_TO_TICKS(1500));
@@ -164,17 +210,27 @@ static void wg_monitor_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(1500));
             continue;
         }
+        /* getaddrinfo honors the lwIP resolver cache and DNS TTL. Never
+         * overwrite a live library endpoint; cleanup completed last cycle. */
+        if (resolve_endpoint() != ESP_OK) {
+            ESP_LOGW(TAG, "WireGuard endpoint resolution failed; retrying");
+            retry_delay(&retry_ms);
+            continue;
+        }
+        if (!wifi_station_is_connected()) continue;
+        ESP_LOGI(TAG, "WireGuard endpoint resolved to %s", s_resolved_endpoint);
         if (!initialized) {
             esp_err_t err = wg_call(WG_INIT);
             if (err != ESP_OK) {
                 ESP_LOGW(TAG, "WireGuard init: %s", esp_err_to_name(err));
-                vTaskDelay(pdMS_TO_TICKS(5000));
+                retry_delay(&retry_ms);
                 continue;
             }
             initialized = true;
         }
-        /* v0.4.8 supports disconnect/connect on the same context.
-         * Keep config storage stable for asynchronous DNS callbacks. */
+        /* v0.4.8 supports disconnect/connect on the same context. Its
+         * internal DNS calls now receive a numeric address, avoiding a
+         * late hostname callback overwriting a later session endpoint. */
         esp_err_t err = ESP_ERR_RETRY;
         for (int attempt = 0; attempt < 20 && wifi_station_is_connected(); ++attempt) {
             err = wg_call(WG_CONNECT);
@@ -190,6 +246,7 @@ static void wg_monitor_task(void *arg)
                         taskENTER_CRITICAL(&s_route_lock);
                         s_ready = true;
                         taskEXIT_CRITICAL(&s_route_lock);
+                        retry_ms = WG_RETRY_MIN_MS;
                         ESP_LOGI(TAG, "WireGuard handshake established; Beast route available");
                     }
                     announced = true;
@@ -203,7 +260,7 @@ static void wg_monitor_task(void *arg)
         revoke_route();
         /* Do not reconnect until cleanup has executed on the TCP/IP thread. */
         while (wg_call(WG_DISCONNECT) != ESP_OK) vTaskDelay(pdMS_TO_TICKS(1000));
-        vTaskDelay(pdMS_TO_TICKS(5000));
+        retry_delay(&retry_ms);
     }
 }
 
@@ -226,7 +283,7 @@ esp_err_t remote_wireguard_start(void)
     s_cfg.preshared_key = s_settings.preshared_key[0] ? s_settings.preshared_key : NULL;
     s_cfg.address = s_settings.local_ip;
     s_cfg.netmask = "255.255.255.255";
-    s_cfg.endpoint = s_settings.endpoint;
+    s_cfg.endpoint = s_resolved_endpoint;
     s_cfg.port = s_settings.port;
     s_cfg.persistent_keepalive = 25;
     if (xTaskCreatePinnedToCore(wg_monitor_task, "remote_wg", 8192, NULL, 4,
