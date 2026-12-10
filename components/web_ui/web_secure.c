@@ -24,7 +24,7 @@ static esp_err_t metadata(httpd_req_t *r){
         return httpd_resp_sendstr(r,"{\"stored\":false,\"wifi_password_entry_enabled\":true}");
     }
     const char *keys[]={"wifi_ssid","beast_host","beast_port","wg_public",
-                        "wg_endpoint","wg_ip","wg_port","beast_enabled"};
+                        "wg_endpoint","wg_ip","wg_port","beast_enabled","wg_mgmt_ip"};
     cJSON *root=cJSON_CreateObject();
     cJSON_AddBoolToObject(root,"stored",true);
     cJSON_AddBoolToObject(root,"wifi_password_entry_enabled",true);
@@ -76,8 +76,8 @@ static esp_err_t save(httpd_req_t *r){
     }
     const char *keys[]={"wifi_ssid","beast_host","beast_port",
                         "wg_public","wg_endpoint","wg_ip","wg_port",
-                        "wifi_pass","beast_enabled","wg_private","wg_psk"};
-    const size_t limits[]={32,45,5,44,128,15,5,63,1,44,44};
+                        "wifi_pass","beast_enabled","wg_private","wg_psk","wg_mgmt_ip"};
+    const size_t limits[]={32,45,5,44,128,15,5,63,1,44,44,15};
     for(const cJSON *item=root->child;item;item=item->next){
         int idx=-1;
         for(unsigned i=0;i<sizeof(keys)/sizeof(keys[0]);i++)if(item->string&&strcmp(item->string,keys[i])==0){idx=(int)i;break;}
@@ -111,7 +111,7 @@ static esp_err_t save(httpd_req_t *r){
                 cJSON_Delete(root);return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Invalid port");
             }
         }
-        if((idx==1||idx==5)&&item->valuestring[0]&&!is_ipv4(item->valuestring)){
+        if((idx==1||idx==5||idx==11)&&item->valuestring[0]&&!is_ipv4(item->valuestring)){
             cJSON_Delete(root);return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Invalid IPv4 address");
         }
     }

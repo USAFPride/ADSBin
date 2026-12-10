@@ -172,6 +172,13 @@ menu "Remote WireGuard (experimental: P4 port required)"
         depends on !ADSBIN_REMOTE_ALLOW_UNENCRYPTED_LAN
         select LWIP_SO_LINGER
         default n
+    config ADSBIN_WG_REMOTE_WEB
+        bool "Experimental WireGuard remote web management"
+        depends on ADSBIN_REMOTE_WIREGUARD
+        default n
+        help
+            Requires a saved management IPv4 address. Keep disabled until
+            ingress and return-route isolation have been packet-tested.
     config ADSBIN_WG_PRIVATE_KEY
         string "Client private key - local sdkconfig ONLY"
         default ""

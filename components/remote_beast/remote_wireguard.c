@@ -22,6 +22,9 @@
 #include "lwip/netdb.h"
 #include "lwip/inet.h"
 #include "lwip/sockets.h"
+#include "lwip/pbuf.h"
+#include "lwip/prot/ip4.h"
+#include "lwip_default_hooks.h"
 #include "nvs.h"
 #include <stdio.h>
 
@@ -69,9 +72,65 @@ static void retry_delay(uint32_t *delay_ms)
 }
 static char s_destination[16];
 static uint32_t s_destination_ip;
+static char s_management[16];
+static uint32_t s_management_ip, s_tunnel_ip;
+/* These fields and the IP hooks are owned exclusively by the TCP/IP core. */
+static uint32_t s_guard_ip;
+static struct netif *s_guard_netif;
+static bool s_guard_ready;
+
+/* Returning NULL from a route hook means fallback, not denial. This
+ * private, unregistered sink has no linkoutput or network side effects. */
+static err_t drop_output(struct netif *n, struct pbuf *p, const ip4_addr_t *dst)
+{ (void)n; (void)p; (void)dst; return ERR_RTE; }
+static struct netif s_drop_netif = { .output = drop_output, .name = {'d','r'} };
+
+struct netif *adsbin_ip4_route_src(const ip4_addr_t *src, const ip4_addr_t *dest)
+{
+    if (src && s_guard_ip && ip4_addr_get_u32(src) == s_guard_ip) {
+        if (dest && s_guard_ready && s_guard_netif && netif_is_up(s_guard_netif) &&
+            netif_is_link_up(s_guard_netif) &&
+            (ip4_addr_get_u32(dest) == s_destination_ip ||
+             (s_management_ip && ip4_addr_get_u32(dest) == s_management_ip)))
+            return s_guard_netif;
+        return &s_drop_netif;
+    }
+    return ip4_route_src_hook(src, dest);
+}
+
+/* The v0.4.8 decrypt path calls ip_input directly and its own AllowedIPs
+ * check uses the inner destination, not the inner source. Enforce both
+ * the ingress interface and source here, before TCP handles even a SYN. */
+int adsbin_ip4_input(struct pbuf *p, struct netif *inp)
+{
+    if (!s_guard_ip) return 0;
+    struct ip_hdr ip;
+    if (pbuf_copy_partial(p, &ip, sizeof(ip), 0) != sizeof(ip)) return 0;
+    uint32_t src = ip.src.addr, dst = ip.dest.addr;
+    bool vpn = s_guard_netif && inp == s_guard_netif;
+    bool permitted = s_guard_ready && dst == s_guard_ip &&
+        (src == s_destination_ip || (s_management_ip && src == s_management_ip));
+    if ((vpn && !permitted) || (!vpn && dst == s_guard_ip)) {
+        pbuf_free(p);
+        return 1;
+    }
+    return 0;
+}
 static portMUX_TYPE s_route_lock = portMUX_INITIALIZER_UNLOCKED;
 static bool s_ready, s_leased;
 static char s_interface[16];
+
+bool remote_wireguard_management_allowed(uint32_t peer, uint32_t local)
+{
+#ifdef CONFIG_ADSBIN_WG_REMOTE_WEB
+    taskENTER_CRITICAL(&s_route_lock);
+    bool allowed = s_ready && s_management_ip && peer == s_management_ip && local == s_tunnel_ip;
+    taskEXIT_CRITICAL(&s_route_lock);
+    return allowed && wifi_station_is_connected();
+#else
+    (void)peer; (void)local; return false;
+#endif
+}
 
 /* Protect only bounded copies of route metadata, never network calls. */
 bool remote_wireguard_peer_up(void)
@@ -123,6 +182,11 @@ static esp_err_t load_destination(void)
     if (err != ESP_OK) return err;
     size_t len = sizeof(s_destination);
     err = nvs_get_str(n, "beast_host", s_destination, &len);
+    if (err == ESP_OK) {
+        size_t mgmt_len = sizeof(s_management);
+        esp_err_t m = nvs_get_str(n, "wg_mgmt_ip", s_management, &mgmt_len);
+        if (m != ESP_OK && m != ESP_ERR_NVS_NOT_FOUND) err = m;
+    }
     nvs_close(n);
     struct in_addr addr;
     if (err != ESP_OK) return err;
@@ -130,6 +194,18 @@ static esp_err_t load_destination(void)
     uint32_t ip = ntohl(addr.s_addr);
     if (!ip || (ip >> 24) == 127 || (ip >> 28) >= 14) return ESP_ERR_INVALID_ARG;
     s_destination_ip = addr.s_addr;
+    if (inet_pton(AF_INET, s_settings.local_ip, &addr) != 1) return ESP_ERR_INVALID_ARG;
+    s_tunnel_ip = addr.s_addr;
+    if (s_tunnel_ip == s_destination_ip) return ESP_ERR_INVALID_ARG;
+#ifdef CONFIG_ADSBIN_WG_REMOTE_WEB
+    if (s_management[0]) {
+        if (inet_pton(AF_INET, s_management, &addr) != 1) return ESP_ERR_INVALID_ARG;
+        uint32_t host = ntohl(addr.s_addr);
+        if (!((host >> 24) == 10 || (host >> 20) == 0xac1 || (host >> 16) == 0xc0a8) ||
+            addr.s_addr == s_tunnel_ip) return ESP_ERR_INVALID_ARG;
+        s_management_ip = addr.s_addr;
+    }
+#endif
     return ESP_OK;
 }
 
@@ -146,12 +222,23 @@ static void wg_on_tcpip(void *arg)
     wg_call_t *call = arg;
     switch (call->op) {
     case WG_INIT:
+        s_guard_ip = s_tunnel_ip;
         call->result = esp_wireguard_init(&s_cfg, &s_ctx);
         break;
     case WG_CONNECT:
+        /* Never claim a tunnel address already assigned to a physical netif. */
+        for (struct netif *n = netif_list; n; n = n->next) {
+            if (n != s_ctx.netif && ip4_addr_get_u32(netif_ip4_addr(n)) == s_tunnel_ip) {
+                call->result = ESP_ERR_INVALID_STATE;
+                goto complete;
+            }
+        }
         call->result = esp_wireguard_connect(&s_ctx);
+        s_guard_netif = s_ctx.netif;
         if (call->result == ESP_OK) {
             call->result = esp_wireguard_add_allowed_ip(&s_ctx, s_destination, "255.255.255.255");
+            if (call->result == ESP_OK && s_management_ip && s_management_ip != s_destination_ip)
+                call->result = esp_wireguard_add_allowed_ip(&s_ctx, s_management, "255.255.255.255");
             if (call->result == ESP_OK && s_ctx.netif) {
                 snprintf(s_interface, sizeof(s_interface), "%c%c%u",
                          s_ctx.netif->name[0], s_ctx.netif->name[1], (unsigned)s_ctx.netif->num);
@@ -169,17 +256,21 @@ static void wg_on_tcpip(void *arg)
             if (call->result == ESP_OK && (handshake > now + 5 || now - handshake > WG_HANDSHAKE_MAX_AGE_S))
                 call->result = ESP_ERR_TIMEOUT;
         }
+        s_guard_ready = call->result == ESP_OK;
         break;
     }
     case WG_DISCONNECT:
+        s_guard_ready = false;
         /* Upstream restores the saved default unconditionally. We never set
          * a VPN default; retain the current physical default instead. */
         if (s_ctx.netif) {
             s_ctx.netif_default = netif_default;
             call->result = esp_wireguard_disconnect(&s_ctx);
         } else call->result = ESP_OK;
+        s_guard_netif = NULL;
         break;
     }
+complete:
     xTaskNotifyGive(call->waiter);
 }
 static esp_err_t wg_call(wg_op_t op)
@@ -299,4 +390,6 @@ bool remote_wireguard_peer_up(void) { return false; }
 bool remote_wireguard_acquire_route(uint32_t destination, char name[16], char source[16])
 { (void)destination; (void)name; (void)source; return false; }
 void remote_wireguard_release_route(void) { }
+bool remote_wireguard_management_allowed(uint32_t peer, uint32_t local)
+{ (void)peer; (void)local; return false; }
 #endif

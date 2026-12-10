@@ -89,3 +89,33 @@ and verify source-aware return routing, ingress identity and an explicit
 management source allowlist, plus UDM firewall policy. No HTTP auth checks
 are relaxed at this stage. Maintain physical recovery and use a dedicated
 disposable test peer; secure OTA and production provisioning are pending.
+
+## Stage 5: experimental maintenance routing and authorization
+
+VPN builds install project-local IPv4 hooks using ESP_IDF_LWIP_HOOK_FILENAME.
+The IDF v6.0.3 default source route returns NULL when the link is down, which
+means ordinary route fallback. The custom hook instead returns a private
+ERR_RTE sink for unavailable tunnel-source routes. Other sources retain the
+IDF default hook. Ingress checks reject physical IPv4 packets addressed to
+the tunnel and decrypted packets with non-allowed source/destination pairs.
+This supplements v0.4.8's destination-based inner packet validation. All
+hook state is TCP/IP-thread owned. No global default-route change.
+
+An optional single private IPv4 management host is stored as wg_mgmt_ip
+via the existing authenticated config API and VPN tab. With the separate
+ADSBIN_WG_REMOTE_WEB build opt-in, the manager adds its /32 and web_auth
+allows that exact source and tunnel destination while the VPN is ready.
+Existing login, Host, session, same-origin and AP-only setup restrictions
+remain. Blank disables VPN web authorization. Reboot applies changes.
+This does not authorize a whole subnet or arbitrary VPN peers. The UDM
+must permit that source to the receiver TCP/80 and restrict other peers.
+Do not expose HTTP to the Internet. Management is encrypted on the VPN
+segment only; the home LAN hop is still HTTP.
+
+This is uncompiled experimental code. Verify the hook actually appears in
+the lwIP compile commands and link map, default source routing remains,
+SYN/SYN-ACK traffic stays encrypted, unauthorized sources are rejected,
+physical ingress spoofing is blocked, and TCP teardown/retransmissions
+cannot leak. Check IPv6 handling, address collisions (use unique tunnel
+IPs outside remote LAN), idle HTTP sockets, sink-netif behavior and
+library compatibility. Do not enable remote-web for deployment yet.

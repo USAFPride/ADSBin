@@ -1,9 +1,10 @@
 /* HTTP management for trusted local networks only. No TLS: interception by
  * a local active attacker remains possible. Allow private IPv4 management across VLANs on AP/STA addresses.
- * Public IPv4 and native IPv6 are denied; tunnel ingress needs a future firewall. Cookies are host-only, HttpOnly, SameSite=Strict.
+ * Public IPv4 and native IPv6 are denied; VPN access requires the explicit source allowlist and IP guard. Cookies are host-only, HttpOnly, SameSite=Strict.
  * All mutating routes require JSON and same-origin browser requests. */
 #include "web_auth.h"
 #include "device_security.h"
+#include "remote_wireguard.h"
 #include "esp_netif.h"
 #include "esp_log.h"
 #include "esp_random.h"
@@ -98,6 +99,7 @@ bool web_auth_local(httpd_req_t *r,bool ap_only) {
         return ap && esp_netif_get_ip_info(ap,&info)==ESP_OK && info.netmask.addr &&
             (peer & info.netmask.addr)==(local & info.netmask.addr);
     }
+    if(!ap_only && device_security_configured() && remote_wireguard_management_allowed(peer,local)) return true;
     if(!ap_only && device_security_configured() && on_interface("WIFI_STA_DEF",peer,local)) return true;
     char p[INET_ADDRSTRLEN]={0},l[INET_ADDRSTRLEN]={0};
     inet_ntop(AF_INET,&peer,p,sizeof(p)); inet_ntop(AF_INET,&local,l,sizeof(l));

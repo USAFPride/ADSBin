@@ -16,3 +16,12 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
 # The project name becomes the firmware base name (adsbin.elf / adsbin.bin).
 project(adsbin)
+
+# The ESP-IDF v6 default source routing hook can fall back to a physical
+# interface when WireGuard is down. Install explicit IPv4 ingress/return
+# guards for VPN builds only, retaining the default hook for other sources.
+if(CONFIG_ADSBIN_REMOTE_WIREGUARD)
+    idf_component_get_property(lwip_lib lwip COMPONENT_LIB)
+    target_compile_definitions(${lwip_lib} PRIVATE
+        ESP_IDF_LWIP_HOOK_FILENAME="${CMAKE_CURRENT_SOURCE_DIR}/components/remote_beast/include/adsbin_lwip_hooks.h")
+endif()
