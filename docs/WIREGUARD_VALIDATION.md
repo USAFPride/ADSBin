@@ -101,3 +101,12 @@ Disable VPN, save and reboot to clear the marker. Test panic recovery on hardwar
 Mask all three key inputs, omit saved public key from metadata, preserve blank
 keys, and refuse saving when VPN capability status is unknown. Hardware retest
 required; do not erase NVS or modify the UDM peer.
+
+### Allowed-IP capacity
+
+WireGuard 0.4.8 defaults to one allowed source IP per peer. The library's
+initial tunnel /32 occupies it; adding Beast then returns ERR_MEM, exposed
+as ESP_FAIL. Compile the managed component consistently with three slots
+(tunnel, Beast and optional management /32); keep ingress and source-route
+restrictions intact. VPN validation checks the actual compile commands.
+A gateway UDP firewall exception may separately be required on isolated VLANs.

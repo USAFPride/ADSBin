@@ -34,6 +34,10 @@ if mode != "lan":
     assert config.get("CONFIG_LWIP_SO_LINGER") == "y"
     assert config.get("CONFIG_ESP_NETIF_BRIDGE_EN") == "y", "Separate ESP-NETIF client data required"
     commands = json.loads((build / "compile_commands.json").read_text())
+    wg_sources = [x for x in commands if pathlib.Path(x["file"]).name in ("wireguardif.c", "wireguard.c", "esp_wireguard.c")]
+    assert {pathlib.Path(x["file"]).name for x in wg_sources} >= {"wireguardif.c", "wireguard.c", "esp_wireguard.c"}, "Missing WireGuard compilation"
+    assert all("CONFIG_WIREGUARD_MAX_SRC_IPS=3" in x.get("command", " ".join(x.get("arguments", []))) for x in wg_sources), "WireGuard allowed-IP capacity must be consistent"
+    assert config.get("CONFIG_ADSBIN_QUIET_SERIAL_TRAFFIC") == "y", "VPN validation requires quiet serial traffic"
     sources = [x for x in commands if pathlib.Path(x["file"]).name == "ip4.c"]
     assert sources, "Missing lwIP IPv4 compilation"
     assert all("ESP_IDF_LWIP_HOOK_FILENAME" in x.get("command", " ".join(x.get("arguments", []))) for x in sources), "IPv4 hook definition absent"

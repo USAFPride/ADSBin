@@ -287,8 +287,11 @@ static void wg_on_tcpip(void *arg)
         s_guard_netif = s_ctx.netif;
         if (call->result == ESP_OK) {
             call->result = esp_wireguard_add_allowed_ip(&s_ctx, s_destination, "255.255.255.255");
-            if (call->result == ESP_OK && s_management_ip && s_management_ip != s_destination_ip)
+            ESP_LOGI(TAG, "Beast allowed-IP install: %s", esp_err_to_name(call->result));
+            if (call->result == ESP_OK && s_management_ip && s_management_ip != s_destination_ip) {
                 call->result = esp_wireguard_add_allowed_ip(&s_ctx, s_management, "255.255.255.255");
+                ESP_LOGI(TAG, "Management allowed-IP install: %s", esp_err_to_name(call->result));
+            }
             if (call->result == ESP_OK && s_ctx.netif) {
                 snprintf(s_interface, sizeof(s_interface), "%c%c%u",
                          s_ctx.netif->name[0], s_ctx.netif->name[1], (unsigned)s_ctx.netif->num);
