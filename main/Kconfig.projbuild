@@ -127,7 +127,7 @@ menu "Remote ADS-B receiver (experimental)"
         depends on ADSBIN_REMOTE_ENABLE
     config ADSBIN_REMOTE_HOST
         string "Beast destination IPv4 (LAN test only)"
-        default "198.51.100.20"
+        default "192.0.2.20"
         depends on ADSBIN_REMOTE_ENABLE
     config ADSBIN_REMOTE_PORT
         int "Beast TCP port"
