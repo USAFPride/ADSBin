@@ -1322,6 +1322,12 @@ esp_err_t adsbin_app_start(void)
         sink_map = ADSBIN_SINK_DEBUG | ADSBIN_SINK_GDL90 | ADSBIN_SINK_WIFI;
     }
 
+#ifdef CONFIG_ADSBIN_QUIET_SERIAL_TRAFFIC
+    /* Keep RF/USB diagnostics and the traffic table; suppress only wired publishers. */
+    sink_map &= ~(ADSBIN_SINK_DEBUG | ADSBIN_SINK_GDL90);
+    ESP_LOGI(TAG, "Serial aircraft traffic and GDL90 publishers disabled for VPN testing");
+#endif
+
     if (sink_map & ADSBIN_SINK_DEBUG) {
         const sink_debug_cfg_t dcfg = {
             .transport    = s_cdc_transport,

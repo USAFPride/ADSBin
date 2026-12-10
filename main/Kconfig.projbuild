@@ -37,6 +37,14 @@ menu "ADSBin"
             broadcasts. A tablet running ForeFlight joins this network and
             receives GDL90 traffic over UDP :4000. Hard-set here per board.
 
+    config ADSBIN_QUIET_SERIAL_TRAFFIC
+        bool "Suppress serial aircraft traffic and GDL90 publishers"
+        default n
+        help
+            Temporary VPN bench diagnostic option. Does not disable aircraft
+            decoding, web map, Beast forwarding, or RF/USB diagnostics.
+            Does not change the stored sink preference.
+
     config ADSBIN_AP_CHANNEL
         int "WiFi SoftAP channel"
         default 6
