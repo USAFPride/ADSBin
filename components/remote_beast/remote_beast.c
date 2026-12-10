@@ -44,7 +44,7 @@ static bool bench_enabled(void) {
 #endif
 }
 #ifndef CONFIG_ADSBIN_REMOTE_ENABLE
-#define CONFIG_ADSBIN_REMOTE_HOST "198.51.100.20"
+#define CONFIG_ADSBIN_REMOTE_HOST "192.0.2.20"
 #define CONFIG_ADSBIN_REMOTE_PORT 30004
 #define CONFIG_ADSBIN_REMOTE_QUEUE 256
 #endif
