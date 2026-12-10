@@ -19,7 +19,6 @@ const char *adsbin_err_to_str(adsbin_err_t e)
         case ADSBIN_ERR_CPR_INCOMPLETE:return "ADSBIN_ERR_CPR_INCOMPLETE";
         case ADSBIN_ERR_NO_OWNSHIP:    return "ADSBIN_ERR_NO_OWNSHIP";
         case ADSBIN_ERR_TABLE_FULL:    return "ADSBIN_ERR_TABLE_FULL";
-        case ADSBIN_ERR_SINK_FAIL:     return "ADSBIN_ERR_SINK_FAIL";
         default:                       return esp_err_to_name(e);
     }
 }

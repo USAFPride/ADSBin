@@ -140,3 +140,12 @@ that component is compiled. The cleanup branch runs the remote build matrix
 on push. Older PC bench tools and documentation still need conversion to the
 receiver's status, Beast and dashboard interfaces; do not use their legacy
 publisher-dependent checks to validate this firmware.
+
+### Standalone receiver cleanup, stage 3
+
+The retired sink bitmask is no longer part of the RAM configuration, public
+configuration API, or NVS read/write path. Older firmware's stored key is
+intentionally left untouched, allowing rollback without an NVS migration or
+partition erase. All active settings retain their existing NVS names and types.
+The normal pre-existing NVS error-recovery path is unchanged. Do not erase
+flash as part of a cleanup upgrade.

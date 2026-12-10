@@ -7,9 +7,8 @@
  *   NVS (plan §4.7). Mirrors LidarAGL's NVS philosophy: load defaults at boot,
  *   allow override via serial command / hold-at-boot, commit back to flash.
  *
- *   Settings covered: tuner gain, manual reference position, active output
- *   sink(s), range/altitude cull filters, and the band map (which RF bands are
- *   enabled — feeds the "build superset, sell subsets" auto-tier goal, §0).
+ *   Settings covered: tuner gain, receiver reference position, range/altitude
+ *   cull filters, and the RF band map.
  *
  *   Access model:
  *     - At boot, call config_init() once. It opens NVS and loads the live
@@ -68,19 +67,6 @@ typedef enum {
 } adsbin_band_t;
 
 /**
- * @brief Bitmask of output sinks to enable (plan §4.5).
- *
- * Multiple sinks may run concurrently (e.g. debug + gdl90 over USB-CDC).
- */
-typedef enum {
-    ADSBIN_SINK_NONE  = 0,
-    ADSBIN_SINK_DEBUG = (1u << 0),  /**< Human-readable table → USB-CDC.      */
-    ADSBIN_SINK_GDL90 = (1u << 1),  /**< GDL90 frames → USB-CDC (MVP).        */
-    ADSBIN_SINK_WIFI  = (1u << 2),  /**< (Future) GDL90 over WiFi/UDP, §10.   */
-    ADSBIN_SINK_TIS   = (1u << 3),  /**< (Future) Garmin TIS-A / RS-232, §11. */
-} adsbin_sink_t;
-
-/**
  * @brief The complete persisted configuration snapshot (OWNED here).
  *
  * @details
@@ -111,8 +97,6 @@ typedef struct {
     uint32_t target_expiry_s;       /**< Drop targets unheard for N seconds.  */
     uint32_t max_targets;           /**< Hard cap on traffic table size.      */
 
-    /* ── Output (consumed by sinks) ──────────────────────────────────────── */
-    uint32_t sink_map;              /**< ::adsbin_sink_t bitmask of sinks.    */
 } adsbin_config_t;
 
 /* ───────────────────────────────────────────────────────────────────────────
@@ -179,8 +163,6 @@ esp_err_t config_set_band_map(uint32_t band_map);           /**< Set band bitmas
 uint8_t  config_get_role_override(void);                    /**< 0=auto/1=1090/2=978.*/
 esp_err_t config_set_role_override(uint8_t role);           /**< Single-dongle role. */
 
-uint32_t config_get_sink_map(void);                         /**< Enabled sinks.    */
-esp_err_t config_set_sink_map(uint32_t sink_map);           /**< Set sink bitmask. */
 
 /**
  * @brief Read the stored manual reference position.

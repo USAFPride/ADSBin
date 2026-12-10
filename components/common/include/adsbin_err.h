@@ -39,7 +39,6 @@ enum {
     ADSBIN_ERR_CPR_INCOMPLETE,                   /**< Need the even/odd partner.  */
     ADSBIN_ERR_NO_OWNSHIP,                        /**< Op needs a reference fix.  */
     ADSBIN_ERR_TABLE_FULL,                       /**< Traffic table at capacity.  */
-    ADSBIN_ERR_SINK_FAIL,                        /**< Output sink write failed.   */
 };
 
 /**

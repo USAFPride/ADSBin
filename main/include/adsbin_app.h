@@ -41,7 +41,6 @@ extern "C" {
 #define ADSBIN_PRIO_DEMOD978 (configMAX_PRIORITIES - 3)  /**< demod978 DSP  (Core0). */
 #define ADSBIN_PRIO_DECODE   5                           /**< modes_decode (Core1).  */
 #define ADSBIN_PRIO_TRAFFIC  4                           /**< traffic table (Core1). */
-#define ADSBIN_PRIO_SINKS    3                           /**< output sinks  (Core1). */
 #define ADSBIN_PRIO_STATUS   2                           /**< LEDs / temp   (Core1). */
 /* UAT glue tasks share the decode/traffic priority band on Core 1. */
 #define ADSBIN_PRIO_UAT_DECODE  5                        /**< uat_decode glue (Core1).*/
@@ -104,7 +103,7 @@ esp_err_t adsbin_app_init(void);
 /**
  * @brief Create and core-pin every task in the S2 graph, then return.
  *
- * Core 0: usb_rtlsdr RX + demod1090. Core 1: modes_decode, traffic, sinks,
+ * Core 0: usb_rtlsdr RX + demod1090. Core 1: modes_decode, traffic, Beast,
  * status, config. In the Phase-0 scaffold this launches the dual-core liveness
  * tasks that the pipeline tasks later replace/augment.
  *

@@ -69,7 +69,6 @@ static const char *TAG = "config";
 #define KEY_ALT_FT       "alt_ft"       /**< int32  altitude cull, feet MSL.     */
 #define KEY_EXPIRY_S     "expiry_s"     /**< uint32 target expiry seconds.       */
 #define KEY_MAX_TGT      "max_tgt"      /**< uint32 traffic-table hard cap.      */
-#define KEY_SINK_MAP     "sink_map"     /**< uint32 ::adsbin_sink_t bitmask.     */
 
 /* ───────────────────────────────────────────────────────────────────────────
  *  Compiled defaults
@@ -111,8 +110,6 @@ static const adsbin_config_t s_defaults = {
     .target_expiry_s     = DEFAULT_EXPIRY_S,
     .max_targets         = DEFAULT_MAX_TGT,
 
-    /* ── Output ───────────────────────────────────────────────────────────── */
-    .sink_map            = (ADSBIN_SINK_DEBUG | ADSBIN_SINK_GDL90 | ADSBIN_SINK_WIFI), /* MVP sinks + WiFi/UDP GDL90 for ForeFlight out of the box. */
 };
 
 /* ───────────────────────────────────────────────────────────────────────────
@@ -177,7 +174,7 @@ static bool coords_in_range(double lat, double lon)
  *
  * Used by config_set() so a single bad field rejects the entire replacement
  * rather than silently storing nonsense. Only fields with a meaningful domain
- * are checked; free bitmasks (band/sink) accept any value because unknown bits
+ * are checked; the band bitmask accepts any value because unknown bits
  * are simply ignored by their consumers.
  *
  * @return ESP_OK if every field is acceptable, ESP_ERR_INVALID_ARG otherwise.
@@ -255,8 +252,7 @@ static esp_err_t load_from_nvs(adsbin_config_t *dst)
     err = nvs_get_u32(s_nvs, KEY_MAX_TGT, &dst->max_targets);
     if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) return err;
 
-    err = nvs_get_u32(s_nvs, KEY_SINK_MAP, &dst->sink_map);
-    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) return err;
+    /* Unknown retired keys are intentionally ignored for downgrade compatibility. */
 
     /* ── ref_valid: stored as a u8 boolean (NVS has no native bool). ──────── */
     {
@@ -316,9 +312,6 @@ static esp_err_t store_to_nvs(const adsbin_config_t *src)
     if (err != ESP_OK) return err;
 
     err = nvs_set_u32(s_nvs, KEY_MAX_TGT, src->max_targets);
-    if (err != ESP_OK) return err;
-
-    err = nvs_set_u32(s_nvs, KEY_SINK_MAP, src->sink_map);
     if (err != ESP_OK) return err;
 
     /* Boolean flag as a u8. */
@@ -411,10 +404,9 @@ esp_err_t config_init(void)
     }
 
     s_inited = true;
-    ESP_LOGI(TAG, "loaded config (gain=%ld tenth-dB, bands=0x%02lx, sinks=0x%02lx)",
+    ESP_LOGI(TAG, "loaded config (gain=%ld tenth-dB, bands=0x%02lx)",
              (long)s_cfg.tuner_gain_tenth_db,
-             (unsigned long)s_cfg.band_map,
-             (unsigned long)s_cfg.sink_map);
+             (unsigned long)s_cfg.band_map);
     return ESP_OK;
 }
 
@@ -570,23 +562,6 @@ esp_err_t config_set_role_override(uint8_t role)
     }
     cfg_lock();
     s_cfg.role_override = role;
-    cfg_unlock();
-    return ESP_OK;
-}
-
-uint32_t config_get_sink_map(void)
-{
-    cfg_lock();
-    uint32_t v = s_cfg.sink_map;
-    cfg_unlock();
-    return v;
-}
-
-esp_err_t config_set_sink_map(uint32_t sink_map)
-{
-    /* Sink map is likewise a free bitmask; unknown bits are simply not honoured. */
-    cfg_lock();
-    s_cfg.sink_map = sink_map;
     cfg_unlock();
     return ESP_OK;
 }

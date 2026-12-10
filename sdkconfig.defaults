@@ -20,8 +20,8 @@ CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
 CONFIG_ESP32P4_REV_MIN_100=y
 
 # --- Console / logging ------------------------------------------------------
-# The P4's USB-C port is power + debug, carrying console/monitor AND the MVP
-# GDL90 / sink_debug stream (S1.1, S4.5). The transport chip depends on the
+# The P4's USB-C port is power + debug, carrying the console/monitor.
+# The console transport chip depends on the
 # board, though: THIS dev board routes its single USB-C jack through an on-board
 # CH343 USB-UART bridge wired to the P4's default download UART (UART0) — the
 # native USB-Serial/JTAG controller has no connector. So the console must be on
