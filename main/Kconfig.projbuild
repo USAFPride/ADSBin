@@ -171,6 +171,8 @@ menu "Remote WireGuard (experimental: P4 port required)"
         depends on ADSBIN_REMOTE_ENABLE || ADSBIN_WEB_HTTP_CONFIG
         depends on !ADSBIN_REMOTE_ALLOW_UNENCRYPTED_LAN
         select LWIP_SO_LINGER
+        # ESP-IDF 6.0.3 must keep esp_netif context separate from native lwIP state.
+        select ESP_NETIF_BRIDGE_EN
         default n
     config ADSBIN_WG_REMOTE_WEB
         bool "Experimental WireGuard remote web management"

@@ -34,12 +34,15 @@ static esp_err_t metadata(httpd_req_t *r){
         httpd_resp_set_type(r,"application/json");
         return httpd_resp_sendstr(r,"{\"stored\":false,\"wifi_password_entry_enabled\":true}");
     }
-    const char *keys[]={"wifi_ssid","beast_host","beast_port","wg_public",
+    size_t public_len=0;
+    const bool public_saved=nvs_get_str(n,"wg_public",NULL,&public_len)==ESP_OK && public_len==45;
+    const char *keys[]={"wifi_ssid","beast_host","beast_port",
                         "wg_endpoint","wg_ip","wg_port","beast_enabled","wg_mgmt_ip","wg_enabled"};
     cJSON *root=cJSON_CreateObject();
     cJSON_AddBoolToObject(root,"stored",true);
     cJSON_AddBoolToObject(root,"wifi_password_entry_enabled",true);
     cJSON_AddBoolToObject(root,"wifi_password_configured",device_security_has_secret("wifi_pass"));
+    cJSON_AddBoolToObject(root,"wg_public_configured",public_saved);
     cJSON_AddBoolToObject(root,"wg_private_configured",device_security_has_secret("wg_private"));
     cJSON_AddBoolToObject(root,"wg_psk_configured",device_security_has_secret("wg_psk"));
     for(unsigned i=0;i<sizeof(keys)/sizeof(keys[0]);i++){
@@ -108,7 +111,7 @@ static esp_err_t save(httpd_req_t *r){
             remote_wireguard_get_status(&vpn);
             if(!vpn.supported) { clear_config_json(root); return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"VPN build capability disabled"); }
         }
-        if(idx==9 || idx==10 || (idx==3 && item->valuestring[0])){
+        if(idx==9 || idx==10 || idx==3){
             const char *k=item->valuestring;
             if(strlen(k)!=44 || k[43]!='=' || strspn(k,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")!=43){
                 clear_config_json(root); return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Invalid WireGuard base64 key");

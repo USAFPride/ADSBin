@@ -87,3 +87,17 @@ build the same bench overlays and check resolved settings, application size,
 and VPN hook compilation/map presence. No credentials, signing keys, flashing
 or deployment. This gate does not establish runtime routing safety. Container
 availability and dependency resolution are themselves subject to the first run.
+
+## WireGuard native interface crash correction
+
+Bench trace on 8112e57: ESP-IDF 6.0.3 DHCP callback dereferenced WireGuard's
+native netif state as esp_netif_t during netif_set_addr. IDF lwipopts.h enables
+LWIP_ESP_NETIF_DATA when ESP_NETIF_BRIDGE_EN or LWIP_PPP_SUPPORT is enabled.
+Select bridge support (no bridge instantiated) to reserve a separate client
+data slot; compile-time guard and CI configuration check enforce this.
+Retained RTC marker suppresses VPN after abnormal warm reset while VPN enabled;
+not guaranteed across power loss, and intentional software restart can retry.
+Disable VPN, save and reboot to clear the marker. Test panic recovery on hardware.
+Mask all three key inputs, omit saved public key from metadata, preserve blank
+keys, and refuse saving when VPN capability status is unknown. Hardware retest
+required; do not erase NVS or modify the UDM peer.

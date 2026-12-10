@@ -32,6 +32,7 @@ size = (build / "adsbin.bin").stat().st_size
 assert 0 < size <= 0x300000, f"Application too large: {size}"
 if mode != "lan":
     assert config.get("CONFIG_LWIP_SO_LINGER") == "y"
+    assert config.get("CONFIG_ESP_NETIF_BRIDGE_EN") == "y", "Separate ESP-NETIF client data required"
     commands = json.loads((build / "compile_commands.json").read_text())
     sources = [x for x in commands if pathlib.Path(x["file"]).name == "ip4.c"]
     assert sources, "Missing lwIP IPv4 compilation"

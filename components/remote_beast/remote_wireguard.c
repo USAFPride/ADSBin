@@ -26,6 +26,16 @@
 #include "lwip/prot/ip4.h"
 #include "lwip_default_hooks.h"
 #include "nvs.h"
+#include "esp_system.h"
+#include "esp_attr.h"
+#include "lwip/opt.h"
+#if !LWIP_ESP_NETIF_DATA
+#error "WireGuard requires separate ESP-NETIF client data (ESP_NETIF_BRIDGE_EN)"
+#endif
+/* Retained across panic/software resets, not guaranteed across power loss. */
+#define WG_BOOT_MARK 0x57474331u
+RTC_NOINIT_ATTR static uint32_t s_wg_boot_mark;
+
 #include <stdio.h>
 
 static const char *TAG = "remote_wg";
@@ -260,7 +270,7 @@ static void wg_on_tcpip(void *arg)
     wg_call_t *call = arg;
     switch (call->op) {
     case WG_INIT:
-        s_guard_ip = s_tunnel_ip;
+        ESP_LOGI(TAG, "Initializing WireGuard on TCP/IP core");
         call->result = esp_wireguard_init(&s_cfg, &s_ctx);
         break;
     case WG_CONNECT:
@@ -271,6 +281,8 @@ static void wg_on_tcpip(void *arg)
                 goto complete;
             }
         }
+        s_guard_ip = s_tunnel_ip;
+        ESP_LOGI(TAG, "Creating WireGuard interface (separate ESP-NETIF client data)");
         call->result = esp_wireguard_connect(&s_ctx);
         s_guard_netif = s_ctx.netif;
         if (call->result == ESP_OK) {
@@ -433,7 +445,17 @@ esp_err_t remote_wireguard_start(void)
     taskENTER_CRITICAL(&s_route_lock);
     s_status.enabled = enabled;
     taskEXIT_CRITICAL(&s_route_lock);
-    if (!enabled) return ESP_OK;
+    if (!enabled) { s_wg_boot_mark=0; return ESP_OK; }
+    /* A panic/reset while VPN was active must leave local recovery available.
+     * Conservatively suppress VPN after an abnormal warm reset, even if the
+     * fault was unrelated. Power-on and intentional software reboot retry. */
+    esp_reset_reason_t reason=esp_reset_reason();
+    if (s_wg_boot_mark==WG_BOOT_MARK && reason!=ESP_RST_POWERON && reason!=ESP_RST_SW) {
+        status_state("recovery_hold", ESP_ERR_INVALID_STATE);
+        ESP_LOGW(TAG, "VPN recovery hold after reset reason %d; save disabled then reboot before retry", (int)reason);
+        return ESP_OK;
+    }
+    s_wg_boot_mark=WG_BOOT_MARK;
     err = wireguard_settings_load(&s_settings);
     if (err != ESP_OK) {
         status_state("configuration_error", err);
@@ -451,6 +473,7 @@ esp_err_t remote_wireguard_start(void)
     s_status.configured = true;
     memcpy(s_status.tunnel_ip, s_settings.local_ip, sizeof(s_status.tunnel_ip));
     taskEXIT_CRITICAL(&s_route_lock);
+    ESP_LOGI(TAG, "Saved VPN configuration validated; starting monitor");
     status_state("waiting_wifi", ESP_OK);
     s_cfg.private_key = s_settings.private_key;
     s_cfg.public_key = s_settings.public_key;

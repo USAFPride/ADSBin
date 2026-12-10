@@ -107,11 +107,11 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 <div class="row"><div><label for="vpnProtocol">VPN protocol</label><select id="vpnProtocol"><option value="wireguard" selected>WireGuard</option></select><p class="small">WireGuard is the initial protocol. Additional protocols may be added in future releases.</p></div></div>
 <div id="wireguardConfig"><h2 style="margin-top:20px">WireGuard client</h2>
 <p id="wgRuntimeStatus" class="small" role="status">Waiting for VPN status…</p>
-<label><input type="checkbox" id="wgEnable" disabled> Enable WireGuard on next boot</label>
+<label style="display:flex;align-items:center;gap:10px;width:fit-content"><input type="checkbox" id="wgEnable" style="width:auto;padding:0;margin:0;flex:none" disabled> Enable WireGuard on next boot</label>
 <div class="notice">Credentials are stored in the development vault and never displayed after saving. VPN changes apply after reboot. VPN-capable test firmware never forwards Beast traffic over plaintext Wi-Fi, even when VPN is disabled.</div>
 <div class="row">
 <div><label for="wgPriv">Client private key</label><input id="wgPriv" type="password" autocomplete="off" placeholder="Base64 private key; blank keeps saved key"></div>
-<div><label for="wgPsk">Preshared key (optional)</label><input id="wgPsk" type="password" autocomplete="off" placeholder="Blank keeps saved key"></div><div><label for="wgPub">Server public key</label><input id="wgPub" type="text" autocomplete="off"></div>
+<div><label for="wgPsk">Preshared key (optional)</label><input id="wgPsk" type="password" autocomplete="off" placeholder="Blank keeps saved key"></div><div><label for="wgPub">Server public key</label><input id="wgPub" type="password" autocomplete="off" placeholder="Base64 server public key"></div>
 <div><label for="wgEndpoint">VPN endpoint</label><input id="wgEndpoint" placeholder="hostname or IPv4"></div>
 <div><label for="wgPort">UDP port</label><input id="wgPort" type="number" value="51820" min="1" max="65535"></div>
 <div><label for="wgIP">Tunnel IPv4</label><input id="wgIP" placeholder="192.0.2.20"></div>
@@ -193,6 +193,7 @@ $('landingLogin').addEventListener('click',()=>{
  else{$('authPass').value='';$('authConfirm').value='';}
 });
 function showAuth(configured,msg='') {
+  for(const id of ['wgPriv','wgPsk','wgPub'])$(id).value='';
   $('otaFile').value='';$('otaFile').disabled=true;$('otaUpload').disabled=true;$('otaConfirm').disabled=true;$('otaNotice').textContent='';$('otaStatus').textContent='Select Check update status.';
   systemDiagData=null;$('systemDownload').disabled=true;$('systemDiagOut').textContent='Select Refresh diagnostics.';$('systemReboot').disabled=false;$('systemRebootNotice').textContent='';
  authenticated=false;
@@ -437,7 +438,7 @@ async function loadSettings(){
   if(!resp.ok)throw Error('HTTP '+resp.status);
   const config=await resp.json();
   const maps={wifi_ssid:'ssid',beast_host:'beastHost',beast_port:'beastPort',
-              wg_public:'wgPub',wg_endpoint:'wgEndpoint',wg_ip:'wgIP',wg_port:'wgPort',wg_mgmt_ip:'wgMgmt'};
+              wg_endpoint:'wgEndpoint',wg_ip:'wgIP',wg_port:'wgPort',wg_mgmt_ip:'wgMgmt'};
   Object.keys(maps).forEach(k=>{if(config[k]!==undefined)$(maps[k]).value=config[k];});
   // Effective state comes from /api/status, not the optional saved preference.
   const canSavePassword=true;
@@ -449,6 +450,7 @@ async function loadSettings(){
   $('wifiPassState').textContent=(config.wifi_password_configured?'Password saved; select field to replace. ':'No saved password. ')+
     'Stored in development vault; use test credentials only.';
   $('wgEnable').checked=config.wg_enabled==='1';
+  $('wgPub').placeholder=config.wg_public_configured?'Public key saved; blank keeps existing':'Base64 server public key';
   $('wgPriv').placeholder=config.wg_private_configured?'Private key saved; blank keeps existing':'Base64 private key';
   $('wgPsk').placeholder=config.wg_psk_configured?'Preshared key saved; blank keeps existing':'Optional base64 preshared key';
 
@@ -489,13 +491,15 @@ $('testWifi').addEventListener('click',async ()=>{
   }catch(e){$('wifiTestStatus').textContent='Could not start test: '+e.message;}
 });
 $('saveWireGuard').addEventListener('click',async()=>{
- const payload={wg_public:$('wgPub').value.trim(),wg_endpoint:$('wgEndpoint').value.trim(),wg_ip:$('wgIP').value.trim(),wg_port:$('wgPort').value.trim(),wg_mgmt_ip:$('wgMgmt').value.trim()};
- const key=$('wgPriv').value.trim(),psk=$('wgPsk').value.trim();
+ if(!wgSupported||$('wgEnable').disabled){$('wireguardSaveNotice').textContent='VPN status unavailable; retry after status loads.';return;}
+ const payload={wg_endpoint:$('wgEndpoint').value.trim(),wg_ip:$('wgIP').value.trim(),wg_port:$('wgPort').value.trim(),wg_mgmt_ip:$('wgMgmt').value.trim()};
+ const key=$('wgPriv').value.trim(),psk=$('wgPsk').value.trim(),pub=$('wgPub').value.trim();
+ if(pub)payload.wg_public=pub;
  if(key)payload.wg_private=key;
  if(psk)payload.wg_psk=psk;
  if((key||psk)&&!confirm('Store test WireGuard credentials in the reversible development vault over local HTTP?'))return;
- if(wgSupported)payload.wg_enabled=$('wgEnable').checked?'1':'0';
- if(await saveSettings(payload,'wireguardSaveNotice','WireGuard settings saved. Reboot required; disabling VPN will stop remote access.')){$('wgPriv').value='';$('wgPsk').value='';await loadSettings();}
+ payload.wg_enabled=$('wgEnable').checked?'1':'0';
+ if(await saveSettings(payload,'wireguardSaveNotice','WireGuard settings saved. Reboot required; disabling VPN will stop remote access.')){$('wgPriv').value='';$('wgPsk').value='';$('wgPub').value='';await loadSettings();}
 });
 
 
@@ -898,7 +902,7 @@ async function refresh(){
   serviceStatus('wifiHealth',d.station_connected?'good':d.station_connecting?'warn':'bad',d.station_connected?'Connected':d.station_connecting?'Connecting':'Disconnected');
   wgSupported=d.wg_supported===true;
    $('wgEnable').disabled=!wgSupported;
-   const wgLabels={unsupported:'Not available in this build',disabled:'Disabled',waiting_wifi:'Waiting for Wi-Fi',waiting_time:'Waiting for time',resolving:'Resolving DDNS',connecting:'Connecting',connected:'Connected',configuration_error:'Configuration error',dns_error:'DNS error',init_error:'Initialization error',connect_error:'Connection error',handshake_error:'Handshake unavailable'};
+   const wgLabels={unsupported:'Not available in this build',disabled:'Disabled',waiting_wifi:'Waiting for Wi-Fi',waiting_time:'Waiting for time',resolving:'Resolving DDNS',connecting:'Connecting',connected:'Connected',configuration_error:'Configuration error',dns_error:'DNS error',init_error:'Initialization error',connect_error:'Connection error',handshake_error:'Handshake unavailable',recovery_hold:'VPN recovery hold — disable and reboot before retry'};
    const wgLabel=d.wg_connected?'Connected':d.wg_state==='connected'?'Disconnected':(wgLabels[d.wg_state]||'Unknown');
    serviceStatus('wgHealth',d.wg_state==='configuration_error'?'warn':!wgSupported||!d.wg_enabled?'muted':d.wg_connected?'good':'warn',wgLabel);
    $('wgRuntimeStatus').textContent=wgLabel+' · active tunnel: '+(d.wg_tunnel_ip||'—')+' · resolved endpoint: '+(d.wg_endpoint_ip||'—')+
