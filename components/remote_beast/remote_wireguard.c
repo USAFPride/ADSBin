@@ -1,8 +1,8 @@
-/* Experimental handshake-only stage for ESPHome WireGuard v0.4.8.
+/* Experimental interface-bound Beast transport for ESPHome WireGuard v0.4.8.
  * All library calls belong to the monitor task and run on the lwIP core
  * using tcpip_callback and a
  * task notification to serialize with lwIP's own timers and DNS callbacks.
- * Beast stays fail-closed until interface-bound routing is implemented.
+ * Keep the physical default route; lease the VPN interface until TCP closes.
  */
 #include "remote_wireguard.h"
 #include "wifi_station.h"
@@ -19,6 +19,10 @@
 #include "esp_wireguard.h"
 #include "wireguard_settings.h"
 #include "lwip/tcpip.h"
+#include "lwip/inet.h"
+#include "lwip/sockets.h"
+#include "nvs.h"
+#include <stdio.h>
 
 static const char *TAG = "remote_wg";
 static wireguard_ctx_t s_ctx = ESP_WIREGUARD_CONTEXT_DEFAULT();
@@ -26,6 +30,71 @@ static wireguard_config_t s_cfg = ESP_WIREGUARD_CONFIG_DEFAULT();
 static wireguard_settings_t s_settings;
 static TaskHandle_t s_task;
 static bool s_ntp_started;
+static char s_destination[16];
+static uint32_t s_destination_ip;
+static portMUX_TYPE s_route_lock = portMUX_INITIALIZER_UNLOCKED;
+static bool s_ready, s_leased;
+static char s_interface[16];
+
+/* Protect only bounded copies of route metadata, never network calls. */
+bool remote_wireguard_peer_up(void)
+{
+    taskENTER_CRITICAL(&s_route_lock);
+    bool ready = s_ready;
+    taskEXIT_CRITICAL(&s_route_lock);
+    return ready && wifi_station_is_connected();
+}
+bool remote_wireguard_acquire_route(uint32_t destination, char name[16], char source[16])
+{
+    if (!name || !source || !wifi_station_is_connected()) return false;
+    taskENTER_CRITICAL(&s_route_lock);
+    bool ok = s_ready && !s_leased && destination == s_destination_ip;
+    if (ok) {
+        s_leased = true;
+        memcpy(name, s_interface, 16);
+        memcpy(source, s_settings.local_ip, 16);
+    }
+    taskEXIT_CRITICAL(&s_route_lock);
+    return ok;
+}
+void remote_wireguard_release_route(void)
+{
+    taskENTER_CRITICAL(&s_route_lock);
+    s_leased = false;
+    taskEXIT_CRITICAL(&s_route_lock);
+}
+static void revoke_route(void)
+{
+    taskENTER_CRITICAL(&s_route_lock);
+    s_ready = false;
+    taskEXIT_CRITICAL(&s_route_lock);
+    /* The sender owns the only lease and must abort-close its socket before
+     * the netif can be removed/reused. A stuck sender blocks reconnection,
+     * never allows a fallback to another interface. */
+    for (;;) {
+        taskENTER_CRITICAL(&s_route_lock);
+        bool leased = s_leased;
+        taskEXIT_CRITICAL(&s_route_lock);
+        if (!leased) break;
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+}
+static esp_err_t load_destination(void)
+{
+    nvs_handle_t n;
+    esp_err_t err = nvs_open("web_cfg", NVS_READONLY, &n);
+    if (err != ESP_OK) return err;
+    size_t len = sizeof(s_destination);
+    err = nvs_get_str(n, "beast_host", s_destination, &len);
+    nvs_close(n);
+    struct in_addr addr;
+    if (err != ESP_OK) return err;
+    if (inet_pton(AF_INET, s_destination, &addr) != 1) return ESP_ERR_INVALID_ARG;
+    uint32_t ip = ntohl(addr.s_addr);
+    if (!ip || (ip >> 24) == 127 || (ip >> 28) >= 14) return ESP_ERR_INVALID_ARG;
+    s_destination_ip = addr.s_addr;
+    return ESP_OK;
+}
 
 /* One outstanding call, owned by the monitor task. No cross-task access
  * to the library context. The callback never waits on the monitor. */
@@ -44,6 +113,15 @@ static void wg_on_tcpip(void *arg)
         break;
     case WG_CONNECT:
         call->result = esp_wireguard_connect(&s_ctx);
+        if (call->result == ESP_OK) {
+            call->result = esp_wireguard_add_allowed_ip(&s_ctx, s_destination, "255.255.255.255");
+            if (call->result == ESP_OK && s_ctx.netif) {
+                snprintf(s_interface, sizeof(s_interface), "%c%c%u",
+                         s_ctx.netif->name[0], s_ctx.netif->name[1], (unsigned)s_ctx.netif->num);
+                if (s_ctx.netif->name[0] != 'w' || s_ctx.netif->name[1] != 'g')
+                    call->result = ESP_ERR_INVALID_STATE;
+            } else if (call->result == ESP_OK) call->result = ESP_ERR_INVALID_STATE;
+        }
         break;
     case WG_PEER:
         call->result = s_ctx.netif ? esp_wireguard_peer_is_up(&s_ctx) : ESP_ERR_INVALID_STATE;
@@ -108,7 +186,12 @@ static void wg_monitor_task(void *arg)
             for (int elapsed = 0; wifi_station_is_connected();) {
                 bool peer = wg_call(WG_PEER) == ESP_OK;
                 if (peer) {
-                    if (!announced) ESP_LOGI(TAG, "WireGuard handshake established (Beast blocked: routing pending)");
+                    if (!announced) {
+                        taskENTER_CRITICAL(&s_route_lock);
+                        s_ready = true;
+                        taskEXIT_CRITICAL(&s_route_lock);
+                        ESP_LOGI(TAG, "WireGuard handshake established; Beast route available");
+                    }
                     announced = true;
                 } else if (announced || ++elapsed >= 20) {
                     ESP_LOGW(TAG, "WireGuard peer unavailable");
@@ -117,6 +200,7 @@ static void wg_monitor_task(void *arg)
                 vTaskDelay(pdMS_TO_TICKS(1000));
             }
         } else ESP_LOGW(TAG, "WireGuard connect: %s", esp_err_to_name(err));
+        revoke_route();
         /* Do not reconnect until cleanup has executed on the TCP/IP thread. */
         while (wg_call(WG_DISCONNECT) != ESP_OK) vTaskDelay(pdMS_TO_TICKS(1000));
         vTaskDelay(pdMS_TO_TICKS(5000));
@@ -129,6 +213,12 @@ esp_err_t remote_wireguard_start(void)
     esp_err_t err = wireguard_settings_load(&s_settings);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Saved WireGuard settings unavailable: %s", esp_err_to_name(err));
+        return err;
+    }
+    err = load_destination();
+    if (err != ESP_OK) {
+        wireguard_settings_clear(&s_settings);
+        ESP_LOGW(TAG, "Saved Beast destination required for VPN routing");
         return err;
     }
     s_cfg.private_key = s_settings.private_key;
@@ -146,9 +236,10 @@ esp_err_t remote_wireguard_start(void)
     }
     return ESP_OK;
 }
-/* A handshake is not authorization to transmit. No routing implemented yet. */
-bool remote_wireguard_peer_up(void) { return false; }
 #else
 esp_err_t remote_wireguard_start(void) { return ESP_ERR_NOT_SUPPORTED; }
 bool remote_wireguard_peer_up(void) { return false; }
+bool remote_wireguard_acquire_route(uint32_t destination, char name[16], char source[16])
+{ (void)destination; (void)name; (void)source; return false; }
+void remote_wireguard_release_route(void) { }
 #endif

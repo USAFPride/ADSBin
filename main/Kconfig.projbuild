@@ -170,6 +170,7 @@ menu "Remote WireGuard (experimental: P4 port required)"
         bool "Enable experimental WireGuard"
         depends on ADSBIN_REMOTE_ENABLE
         depends on !ADSBIN_REMOTE_ALLOW_UNENCRYPTED_LAN
+        select LWIP_SO_LINGER
         default n
     config ADSBIN_WG_PRIVATE_KEY
         string "Client private key - local sdkconfig ONLY"

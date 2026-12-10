@@ -42,3 +42,24 @@ migration follow in the routing stage. No live credential reload.
 Build and handshake tests remain outstanding. In particular verify SNTP,
 TCP/IP callback execution, DNS retries, reconnect cleanup and heap usage
 on P4. This stage is not deployable as a remote feed.
+
+## Stage 3: interface-bound Beast routing
+
+The VPN build loads the saved Beast IPv4 destination at boot and adds that
+single /32 as a peer AllowedIP. Destination IP changes require reboot.
+The physical default route is not changed. The sender must acquire the
+single route lease, set abortive SO_LINGER, bind SO_BINDTODEVICE using the
+lwIP WireGuard interface name, and bind its saved tunnel source address.
+No connection is attempted on binding failure. The VPN connect wait is
+bounded to two seconds; peer loss revokes new leases and waits for socket
+closure before removing the interface. Failed close deliberately retains
+the lease until reboot rather than risk interface reuse. No fallback to LAN
+in the VPN-enabled build. LAN-only build behavior is unchanged.
+
+Reviewed Espressif lwIP upstream sockets.c and tcp_out.c for device binding
+and bound-interface routing, plus ESP-IDF v6.0.3 LWIP_SO_LINGER Kconfig.
+Exact installed lwIP revision and enabled build must still be verified.
+Packet captures on an overlapping Wi-Fi subnet, tunnel loss/reconnect,
+TCP retransmission and interface index reuse are mandatory before claiming
+plaintext isolation. Runtime mode switching and obsolete Kconfig cleanup
+remain pending. Do not deploy remotely before validation.
