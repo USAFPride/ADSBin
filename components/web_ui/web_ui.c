@@ -582,7 +582,7 @@ esp_err_t web_ui_start(size_t (*aircraft_count)(void), traffic_handle_t traffic)
     config.stack_size = 12288;
     /* traffic_iterate/traffic_set_ownship are Core-1-only by contract. */
     config.core_id = 1;
-    config.max_uri_handlers = 24;
+    config.max_uri_handlers = 28;
     config.recv_wait_timeout = 5;
     config.send_wait_timeout = 5;
     config.lru_purge_enable = true;
@@ -616,6 +616,7 @@ esp_err_t web_ui_start(size_t (*aircraft_count)(void), traffic_handle_t traffic)
         return err;
     }
     err=web_auth_register(s_server);
+    if(err==ESP_OK)err=web_ota_register(s_server);
     if(err!=ESP_OK) { httpd_stop(s_server); s_server=NULL; return err; }
     ESP_LOGI(TAG, "Authenticated local receiver dashboard on HTTP port 80");
 #ifdef CONFIG_ADSBIN_WEB_HTTP_CONFIG

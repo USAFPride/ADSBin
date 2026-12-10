@@ -155,7 +155,9 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 <h2>System diagnostics</h2><p class="small">Recent status-poll history, firmware build, heap and reset reason. RAM only; history is lost on reboot and is not a full serial log.</p>
 <button id="systemDiag" type="button">Refresh diagnostics</button> <button id="systemDownload" type="button" disabled>Download JSON</button>
 <pre id="systemDiagOut">Select Refresh diagnostics.</pre>
-<p class="small">Secure firmware updates and configuration recovery are pending.</p></div>
+<h2>Firmware update</h2><p class="small">Signed ADSBin application image only. Stage to inactive slot, then reboot separately. Confirm the trial only after verifying receiver and remote access; otherwise rollback is requested after ten minutes.</p>
+<p id="otaStatus" class="small">Select Check update status.</p><button id="otaCheck" type="button">Check update status</button>
+<input id="otaFile" type="file" accept=".bin" disabled><button id="otaUpload" type="button" disabled>Stage signed image</button> <button id="otaConfirm" type="button" disabled>Confirm running firmware</button><p id="otaNotice" class="small"></p></div>
 <details class="panel aircraft-panel" id="advancedDiagnostics">
 <summary class="aircraft-heading"><span class="aircraft-heading-label">Advanced Diagnostics</span><svg class="aircraft-chevron" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
 <div class="aircraft-panel-body"><div class="panel"><h2>RF tuner (USB slot 0)</h2><p id="tunerStatus" class="small" role="status">Waiting for telemetry…</p><p class="small">PLL lock is the last hardware check during tuning, not a continuous measurement. Power down before replacing an SDR.</p></div>
@@ -191,6 +193,7 @@ $('landingLogin').addEventListener('click',()=>{
  else{$('authPass').value='';$('authConfirm').value='';}
 });
 function showAuth(configured,msg='') {
+  $('otaFile').value='';$('otaFile').disabled=true;$('otaUpload').disabled=true;$('otaConfirm').disabled=true;$('otaNotice').textContent='';$('otaStatus').textContent='Select Check update status.';
   systemDiagData=null;$('systemDownload').disabled=true;$('systemDiagOut').textContent='Select Refresh diagnostics.';$('systemReboot').disabled=false;$('systemRebootNotice').textContent='';
  authenticated=false;
  resetAircraftMap();
@@ -291,6 +294,38 @@ $('systemReboot').addEventListener('click',async()=>{
   if(!result.restart_scheduled)throw Error('Restart not confirmed');
   $('systemRebootNotice').textContent='Restart scheduled. Reconnect to the receiver and reload the page after startup.';
  }catch(e){$('systemRebootNotice').textContent='Restart not confirmed: '+e.message+'. Check whether the receiver has restarted before retrying.';$('systemReboot').disabled=false;}
+});
+async function otaRefresh(){
+ const session=mapSession;
+ $('otaUpload').disabled=true;$('otaFile').disabled=true;$('otaConfirm').disabled=true;
+ try{
+  const r=await fetch('/api/system/ota',{cache:'no-store'});
+  if(!r.ok)throw Error('HTTP '+r.status);
+  const d=await r.json();
+  if(!authenticated||session!==mapSession)return;
+  $('otaStatus').textContent=(d.supported?'Signed OTA enabled':'Signed upload disabled')+' · running '+d.running+' · next boot '+d.boot+(d.trial?' · confirmation pending':'')+(d.staged?' · reboot required':'');
+  $('otaFile').disabled=$('otaUpload').disabled=!d.supported||d.trial||d.staged;
+  $('otaConfirm').disabled=!d.trial;
+ }catch(e){if(authenticated&&session===mapSession)$('otaStatus').textContent='Update status unavailable: '+e.message;}
+}
+$('otaCheck').addEventListener('click',otaRefresh);
+$('otaUpload').addEventListener('click',async()=>{
+ const file=$('otaFile').files[0];
+ if(!authenticated||!file||!confirm('Stage this signed ADSBin image? Flash writing may interrupt reception. Keep physical recovery available.'))return;
+ $('otaUpload').disabled=true;$('otaFile').disabled=true;$('otaNotice').textContent='Uploading and verifying…';
+ try{
+  const r=await fetch('/api/system/ota',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});
+  if(!r.ok)throw Error((await r.text()).slice(0,160));
+  const d=await r.json();if(!d.staged)throw Error('Stage not confirmed');
+  $('otaNotice').textContent='Image staged. Use Reboot receiver to start trial.';
+ }catch(e){$('otaNotice').textContent='Stage not confirmed: '+e.message;}
+ finally{$('otaFile').value='';await otaRefresh();}
+});
+$('otaConfirm').addEventListener('click',async()=>{
+ if(!authenticated||!confirm('Confirm only after verifying Wi-Fi, intended VPN management path, Beast feed and SDR operation. Accept this firmware?'))return;
+ try{await authPost('/api/system/ota/confirm',{confirm:true});$('otaNotice').textContent='Firmware confirmed.';}
+ catch(e){$('otaNotice').textContent=e.message;}
+ await otaRefresh();
 });
 function fmt(v){return v===null||v===undefined?'—':String(v)}
 let beastEnabled=false, beastConfigured=false, beastSaving=false, wgSupported=false;

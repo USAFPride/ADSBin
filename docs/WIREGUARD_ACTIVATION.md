@@ -160,3 +160,27 @@ The local physical recovery path is still required. System UI can retrieve
 and download diagnostics; it clears diagnostic data on logout/session expiry.
 Reboot, response delivery, hosted C6 recovery, and endpoint auth require
 hardware validation. OTA and autonomous bounded event logging remain pending.
+
+## Stage 8: signed OTA foundation
+
+The optional ADSBIN_WEB_SIGNED_OTA flag requires IDF signature verification
+on update and rollback support. Default OFF. No unsigned upload endpoint.
+No signing keys, trust root, bootloader changes, eFuse operations or security
+configuration changes are provisioned by this commit. First establish a
+locally flashed, signed and confirmed baseline with a matching bootloader.
+Upload refuses a running slot not marked VALID (including a fresh serial
+flash without a valid OTA record), an already staged update or pending trial.
+Only an application image for the same project is accepted after IDF image
+and configured signature validation. Stream in 4 KiB chunks with incremental
+erase and 120s deadline; upload occupies the HTTP server task and flash
+operations can interrupt RF timing. No automatic reboot on upload.
+The trial starts a 10-minute timer after application startup; the operator
+must explicitly confirm after verifying remote access and receiver operation.
+An unconfirmed reset rolls back with a compatible bootloader; expiry requests
+rollback and reboot. This is not a watchdog for hangs before startup returns.
+Rollback does not restore NVS or C6 firmware; release compatibility and
+configuration migrations must be reviewed. Signed images alone do not prove
+the candidate implements the trial protocol. The previous slot is retained
+until a subsequent upload. Never deploy an untested image remotely.
+Build, signer provisioning, bootstrap procedure, power-loss, rejected image,
+timeout, rollback and full receiver regression tests remain outstanding.

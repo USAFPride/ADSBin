@@ -1541,4 +1541,5 @@ void app_main(void)
 {
     ESP_ERROR_CHECK(adsbin_app_init());
     ESP_ERROR_CHECK(adsbin_app_start());
+    web_ota_trial_start();
 }

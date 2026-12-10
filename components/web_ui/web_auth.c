@@ -126,20 +126,21 @@ static bool request_host_valid(httpd_req_t *r) {
     snprintf(with_port,sizeof(with_port),"%s:80",expected);
     return !strcmp(host,expected)||!strcmp(host,with_port);
 }
-static bool same_origin(httpd_req_t *r) {
+static bool same_origin_type(httpd_req_t *r,const char *type,bool require_origin) {
     char host[64],origin[96],expected[96],typ[64],site[24];
     if(!request_host_valid(r) ||
        httpd_req_get_hdr_value_str(r,"Host",host,sizeof(host))!=ESP_OK ||
        httpd_req_get_hdr_value_str(r,"Content-Type",typ,sizeof(typ))!=ESP_OK ||
-       strcmp(typ,"application/json")!=0) return false;
+       strcmp(typ,type)!=0) return false;
     if(httpd_req_get_hdr_value_str(r,"Sec-Fetch-Site",site,sizeof(site))==ESP_OK &&
        strcmp(site,"same-origin") && strcmp(site,"none")) return false;
     esp_err_t e=httpd_req_get_hdr_value_str(r,"Origin",origin,sizeof(origin));
-    if(e==ESP_ERR_NOT_FOUND) return true; /* non-browser JSON clients */
+    if(e==ESP_ERR_NOT_FOUND) return !require_origin;
     if(e!=ESP_OK) return false;
     snprintf(expected,sizeof(expected),"http://%s",host);
     return strcmp(origin,expected)==0;
 }
+static bool same_origin(httpd_req_t *r) { return same_origin_type(r,"application/json",false); }
 static session_t *find_session(httpd_req_t *r) {
     char cookies[512];
     if(httpd_req_get_hdr_value_str(r,"Cookie",cookies,sizeof(cookies))!=ESP_OK) return NULL;
@@ -163,12 +164,13 @@ static session_t *find_session(httpd_req_t *r) {
     }
     return NULL;
 }
-bool web_auth_require(httpd_req_t *r) {
+static bool require_session(httpd_req_t *r,bool binary) {
     web_auth_headers(r);
     if(!web_auth_local(r,false) || !request_host_valid(r)) {
         (void)forbidden(r,"Local management only"); return false;
     }
-    if(r->method!=HTTP_GET && !same_origin(r)) {
+    if((binary && (r->method!=HTTP_POST || !same_origin_type(r,"application/octet-stream",true))) ||
+       (!binary && r->method!=HTTP_GET && !same_origin(r))) {
         (void)forbidden(r,"Same-origin JSON requests only"); return false;
     }
     session_t *s=find_session(r);
@@ -179,6 +181,8 @@ bool web_auth_require(httpd_req_t *r) {
     s->expires=esp_timer_get_time()+SESSION_SECONDS*1000000LL;
     return true;
 }
+bool web_auth_require(httpd_req_t *r) { return require_session(r,false); }
+bool web_auth_require_upload(httpd_req_t *r) { return require_session(r,true); }
 static bool public_route(httpd_req_t *r,bool ap_only,bool post) {
     web_auth_headers(r);
     if(!web_auth_local(r,ap_only) || !request_host_valid(r) || (post && !same_origin(r))) {

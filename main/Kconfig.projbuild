@@ -181,3 +181,13 @@ menu "Remote WireGuard (experimental: P4 port required)"
             ingress and return-route isolation have been packet-tested.
 endmenu
 
+
+menu "Signed firmware maintenance (experimental)"
+    config ADSBIN_WEB_SIGNED_OTA
+        bool "Enable signed web OTA uploads"
+        depends on SECURE_SIGNED_ON_UPDATE && BOOTLOADER_APP_ROLLBACK_ENABLE
+        default n
+        help
+            Requires a locally provisioned signing trust root and matching rollback-capable bootloader.
+            No unsigned upload mode. Do not enable before bench validation.
+endmenu
