@@ -233,14 +233,21 @@ static void quiesce_wifi(void) {
 }
 static void restart_task(void *arg) {
     (void)arg;
-    resetting=true;
     vTaskDelay(pdMS_TO_TICKS(1200));
     quiesce_wifi();
     esp_restart();
 }
+esp_err_t device_security_request_restart(void) {
+    if (!device_security_ready()) return ESP_ERR_INVALID_STATE;
+    resetting=true;
+    if(xTaskCreatePinnedToCore(restart_task,"sec_reboot",4096,NULL,4,NULL,1)!=pdPASS) {
+        resetting=false;
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
 void device_security_schedule_restart(void) {
-    if(xTaskCreatePinnedToCore(restart_task,"sec_reboot",2048,NULL,4,NULL,1)!=pdPASS)
-        esp_restart();
+    (void)device_security_request_restart();
 }
 static void factory_reset(void) {
     resetting=true;
@@ -271,7 +278,7 @@ static void reset_task(void *arg) {
             if(!stable) {
                 int64_t now=esp_timer_get_time();
                 if(!first || now-first>10000000) { first=now; presses=0; }
-                if(++presses>=5) { factory_reset(); vTaskDelete(NULL); }
+                if(++presses>=5 && !resetting) { factory_reset(); vTaskDelete(NULL); }
             }
         }
         vTaskDelay(pdMS_TO_TICKS(20));

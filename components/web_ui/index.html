@@ -149,7 +149,13 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 <p class="small">Controls sample-derived timestamps in Beast output, without stopping ADS-B reception or forwarding. Remote synchronization requires explicit feedback from the feeder.</p></div>
 </section>
 <section id="security" hidden><div class="panel"><h2>Device password</h2><p class="small">The password secures web administration only. The AP remains open. Changing the password invalidates every session without restarting the receiver.</p><form id="changeForm"><div class="row"><div><label for="currentPass">Current password</label><input id="currentPass" type="password" required autocomplete="current-password"></div><div><label for="newPass">New password</label><input id="newPass" type="password" required autocomplete="new-password"></div><div><label for="confirmPass">Confirm password</label><input id="confirmPass" type="password" required autocomplete="new-password"></div></div><p id="passwordMessage" class="small" role="status"></p><button class="primary">Change password</button></form></div><div class="panel"><h2>Local management</h2><p class="small">Authenticate from the internal AP or any reachable private IPv4 network, including routed VLANs. No subnet allowlist is required. Do not expose HTTP to the Internet.</p></div><div class="panel"><h2>Physical recovery</h2><p class="small">Press and release BOOT five times within ten seconds to erase saved settings and return to first-time setup. RST only restarts the device. No remote factory reset endpoint exists.</p></div><div class="panel"><h2>Development storage protection</h2><p class="small">AES-GCM encrypted secret values; PBKDF2 password hash; key stored in flash for reversible development. No eFuse programming or production physical-extraction protection. HTTP has no transport encryption.</p></div></section><section id="system" hidden>
-<div class="panel"><h2>Maintenance</h2><p class="small">Firmware update, reboot, configuration import/export, and secure provisioning will be added after authentication and recovery safeguards.</p></div>
+<div class="panel"><h2>Maintenance</h2>
+<p class="small">Reboot applies saved VPN settings and interrupts the receiver. Remote access may not return if the saved network or VPN configuration is invalid. No settings are erased.</p>
+<button id="systemReboot" type="button">Reboot receiver</button><p id="systemRebootNotice" class="small" role="status"></p>
+<h2>System diagnostics</h2><p class="small">Recent status-poll history, firmware build, heap and reset reason. RAM only; history is lost on reboot and is not a full serial log.</p>
+<button id="systemDiag" type="button">Refresh diagnostics</button> <button id="systemDownload" type="button" disabled>Download JSON</button>
+<pre id="systemDiagOut">Select Refresh diagnostics.</pre>
+<p class="small">Secure firmware updates and configuration recovery are pending.</p></div>
 <details class="panel aircraft-panel" id="advancedDiagnostics">
 <summary class="aircraft-heading"><span class="aircraft-heading-label">Advanced Diagnostics</span><svg class="aircraft-chevron" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
 <div class="aircraft-panel-body"><div class="panel"><h2>RF tuner (USB slot 0)</h2><p id="tunerStatus" class="small" role="status">Waiting for telemetry…</p><p class="small">PLL lock is the last hardware check during tuning, not a continuous measurement. Power down before replacing an SDR.</p></div>
@@ -185,6 +191,7 @@ $('landingLogin').addEventListener('click',()=>{
  else{$('authPass').value='';$('authConfirm').value='';}
 });
 function showAuth(configured,msg='') {
+  systemDiagData=null;$('systemDownload').disabled=true;$('systemDiagOut').textContent='Select Refresh diagnostics.';$('systemReboot').disabled=false;$('systemRebootNotice').textContent='';
  authenticated=false;
  resetAircraftMap();
  if(polling){clearInterval(polling);polling=null;}
@@ -256,6 +263,35 @@ document.querySelectorAll('nav button[data-tab]').forEach(button=>button.addEven
   document.querySelectorAll('#app section').forEach(s=>s.hidden=s.id!==button.dataset.tab);
   if(button.dataset.tab==='map'){clearAircraftMapSnapshot();refreshMapOrigin().then(()=>refreshAircraft());}else{clearMapRadar();}
 }));
+let systemDiagData=null;
+$('systemDiag').addEventListener('click',async()=>{
+ const session=mapSession;
+ $('systemDiag').disabled=true;$('systemDownload').disabled=true;systemDiagData=null;
+ try{
+  const r=await fetch('/api/system/diagnostics',{cache:'no-store'});
+  if(r.status===401){showAuth(true,'Session expired. Log in again.');return;}
+  if(!r.ok)throw Error('HTTP '+r.status);
+  const data=await r.json();
+  if(!authenticated||session!==mapSession)return;
+  systemDiagData=data;$('systemDiagOut').textContent=JSON.stringify(data,null,2);$('systemDownload').disabled=false;
+ }catch(e){if(authenticated&&session===mapSession)$('systemDiagOut').textContent='Diagnostics unavailable: '+e.message;}
+ finally{$('systemDiag').disabled=false;}
+});
+$('systemDownload').addEventListener('click',()=>{
+ if(!authenticated||!systemDiagData)return;
+ const url=URL.createObjectURL(new Blob([JSON.stringify(systemDiagData,null,2)],{type:'application/json'}));
+ const a=document.createElement('a');a.href=url;a.download='adsbin-diagnostics.json';a.click();
+ setTimeout(()=>URL.revokeObjectURL(url),1000);
+});
+$('systemReboot').addEventListener('click',async()=>{
+ if(!authenticated||!confirm('Reboot ADSBin? The receiver and VPN will disconnect. Verify saved settings and physical recovery access first.'))return;
+ $('systemReboot').disabled=true;
+ try{
+  const result=await authPost('/api/system/reboot',{confirm:true});
+  if(!result.restart_scheduled)throw Error('Restart not confirmed');
+  $('systemRebootNotice').textContent='Restart scheduled. Reconnect to the receiver and reload the page after startup.';
+ }catch(e){$('systemRebootNotice').textContent='Restart not confirmed: '+e.message+'. Check whether the receiver has restarted before retrying.';$('systemReboot').disabled=false;}
+});
 function fmt(v){return v===null||v===undefined?'—':String(v)}
 let beastEnabled=false, beastConfigured=false, beastSaving=false, wgSupported=false;
 function updateBeastButton(){

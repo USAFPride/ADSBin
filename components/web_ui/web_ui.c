@@ -11,6 +11,9 @@
 #include <stdint.h>
 #include "esp_http_server.h"
 #include "esp_timer.h"
+#include "esp_app_desc.h"
+#include "esp_system.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "cJSON.h"
 #include <string.h>
@@ -26,6 +29,127 @@
 #include <errno.h>
 
 static const char *TAG = "web_ui";
+
+/* HTTP server task owns this bounded history. Do not capture arbitrary log
+ * strings, secrets, or network addresses. No flash writes or RF task hooks.
+ * A sample is recorded on status requests, on state change or every 30s. */
+#define DIAG_SAMPLES 96
+typedef struct {
+    uint32_t uptime_s, free_internal, min_internal, free_psram;
+    uint32_t wifi_disconnects, wg_attempts, wg_reconnects, beast_failures;
+    int32_t wg_error;
+    uint8_t wifi, vpn, beast, rf;
+} diag_sample_t;
+static diag_sample_t s_diag[DIAG_SAMPLES];
+static unsigned s_diag_next, s_diag_count;
+static void diag_record(bool wifi, uint32_t wifi_disconnects,
+                        const remote_wireguard_status_t *vpn,
+                        const remote_beast_stats_t *beast, bool rf)
+{
+    diag_sample_t v = {
+        .uptime_s = (uint32_t)(esp_timer_get_time()/1000000ULL),
+        .free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),
+        .min_internal = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),
+        .free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT),
+        .wifi_disconnects = wifi_disconnects,
+        .wg_attempts = vpn->attempts, .wg_reconnects = vpn->reconnects,
+        .beast_failures = beast->failures, .wg_error = vpn->last_error,
+        .wifi = wifi, .vpn = vpn->connected, .beast = beast->connected, .rf = rf
+    };
+    if (s_diag_count) {
+        const diag_sample_t *last = &s_diag[(s_diag_next+DIAG_SAMPLES-1)%DIAG_SAMPLES];
+        if (v.uptime_s-last->uptime_s < 30 &&
+            v.wifi==last->wifi && v.vpn==last->vpn && v.beast==last->beast &&
+            v.rf==last->rf && v.wifi_disconnects==last->wifi_disconnects &&
+            v.wg_attempts==last->wg_attempts && v.wg_reconnects==last->wg_reconnects &&
+            v.beast_failures==last->beast_failures && v.wg_error==last->wg_error)
+            return;
+    }
+    s_diag[s_diag_next]=v;
+    s_diag_next=(s_diag_next+1)%DIAG_SAMPLES;
+    if (s_diag_count<DIAG_SAMPLES) s_diag_count++;
+}
+
+static esp_err_t diagnostics_get(httpd_req_t *req)
+{
+    if (!web_auth_require(req)) return ESP_OK;
+    const esp_app_desc_t *app = esp_app_get_description();
+    cJSON *root = cJSON_CreateObject();
+    if (!root) return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"Out of memory");
+    char hash[65];
+    for (unsigned j=0;j<32;j++) snprintf(hash+2*j,3,"%02x",(unsigned)app->app_elf_sha256[j]);
+    cJSON_AddStringToObject(root,"firmware_version",app->version);
+    cJSON_AddStringToObject(root,"project",app->project_name);
+    cJSON_AddStringToObject(root,"idf_version",app->idf_ver);
+    cJSON_AddStringToObject(root,"build_date",app->date);
+    cJSON_AddStringToObject(root,"build_time",app->time);
+    cJSON_AddStringToObject(root,"elf_sha256",hash);
+    cJSON_AddNumberToObject(root,"reset_reason",esp_reset_reason());
+    cJSON_AddNumberToObject(root,"uptime_s",(double)(esp_timer_get_time()/1000000ULL));
+    cJSON_AddNumberToObject(root,"free_internal",heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT));
+    cJSON_AddNumberToObject(root,"min_internal",heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT));
+    cJSON_AddNumberToObject(root,"largest_internal_block",heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT));
+    cJSON_AddNumberToObject(root,"free_psram",heap_caps_get_free_size(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+    cJSON_AddNumberToObject(root,"min_psram",heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+    cJSON_AddStringToObject(root,"history_kind","Authenticated status-poll samples; volatile, not serial logs");
+    cJSON_AddNumberToObject(root,"history_capacity",DIAG_SAMPLES);
+    cJSON_AddNumberToObject(root,"history_count",s_diag_count);
+    cJSON *samples=cJSON_AddArrayToObject(root,"history");
+    bool ok=samples!=NULL;
+    for(unsigned j=0;ok && j<s_diag_count;j++) {
+        const diag_sample_t *v=&s_diag[(s_diag_next+DIAG_SAMPLES-s_diag_count+j)%DIAG_SAMPLES];
+        cJSON *sample=cJSON_CreateObject();
+        if(!sample) {ok=false;break;}
+        ok=cJSON_AddNumberToObject(sample,"uptime_s",v->uptime_s) &&
+           cJSON_AddNumberToObject(sample,"free_internal",v->free_internal) &&
+           cJSON_AddNumberToObject(sample,"min_internal",v->min_internal) &&
+           cJSON_AddNumberToObject(sample,"free_psram",v->free_psram) &&
+           cJSON_AddNumberToObject(sample,"wifi_disconnects",v->wifi_disconnects) &&
+           cJSON_AddNumberToObject(sample,"wg_attempts",v->wg_attempts) &&
+           cJSON_AddNumberToObject(sample,"wg_reconnects",v->wg_reconnects) &&
+           cJSON_AddNumberToObject(sample,"beast_failures",v->beast_failures) &&
+           cJSON_AddNumberToObject(sample,"wg_error",v->wg_error) &&
+           cJSON_AddBoolToObject(sample,"wifi",v->wifi) &&
+           cJSON_AddBoolToObject(sample,"vpn",v->vpn) &&
+           cJSON_AddBoolToObject(sample,"beast",v->beast) &&
+           cJSON_AddBoolToObject(sample,"rf",v->rf);
+        if(ok) ok=cJSON_AddItemToArray(samples,sample);
+        if(!ok)cJSON_Delete(sample);
+    }
+    char *body=ok?cJSON_PrintUnformatted(root):NULL;
+    cJSON_Delete(root);
+    if(!body)return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"Out of memory");
+    httpd_resp_set_type(req,"application/json; charset=utf-8");
+    esp_err_t err=httpd_resp_sendstr(req,body);
+    free(body);
+    return err;
+}
+
+static esp_err_t reboot_post(httpd_req_t *req)
+{
+    if(!web_auth_require(req))return ESP_OK;
+    /* Exact small JSON confirmation; no GET or factory reset action. */
+    char body[65]={0};
+    if(req->content_len<2 || req->content_len>=sizeof(body))
+        return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Expected reboot confirmation");
+    size_t got=0;
+    while(got<req->content_len) {
+        int n=httpd_req_recv(req,body+got,req->content_len-got);
+        if(n<=0)return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Incomplete request");
+        got+=(size_t)n;
+    }
+    const char *end=NULL;
+    cJSON *obj=cJSON_ParseWithLengthOpts(body,got+1,&end,1);
+    bool confirmed=cJSON_IsObject(obj) && cJSON_GetArraySize(obj)==1 &&
+        cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(obj,"confirm"));
+    cJSON_Delete(obj);
+    if(!confirmed)return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Expected confirm: true");
+    esp_err_t err=device_security_request_restart();
+    if(err!=ESP_OK)return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"Restart not scheduled");
+    ESP_LOGI(TAG,"Authenticated restart requested");
+    httpd_resp_set_type(req,"application/json");
+    return httpd_resp_sendstr(req,"{\"restart_scheduled\":true}");
+}
 static httpd_handle_t s_server = NULL;
 static size_t (*s_aircraft_count)(void) = NULL;
 static traffic_handle_t s_traffic = NULL;
@@ -79,6 +203,7 @@ esp_err_t web_ui_status_get(httpd_req_t *req)
     else strcpy(range_json, "null");
     remote_wireguard_status_t vpn = {0};
     remote_wireguard_get_status(&vpn);
+    diag_record(station.connected, station.disconnects, &vpn, &beast, receiver.streaming);
     char out[2200];
     int n = snprintf(out, sizeof(out),
        "{\"uptime_s\":%llu,\"aircraft\":%u,\"sample_sps\":%lu,"
@@ -457,7 +582,7 @@ esp_err_t web_ui_start(size_t (*aircraft_count)(void), traffic_handle_t traffic)
     config.stack_size = 12288;
     /* traffic_iterate/traffic_set_ownship are Core-1-only by contract. */
     config.core_id = 1;
-    config.max_uri_handlers = 22;
+    config.max_uri_handlers = 24;
     config.recv_wait_timeout = 5;
     config.send_wait_timeout = 5;
     config.lru_purge_enable = true;
@@ -473,6 +598,8 @@ esp_err_t web_ui_start(size_t (*aircraft_count)(void), traffic_handle_t traffic)
     const httpd_uri_t antenna_read = {.uri="/api/antenna", .method=HTTP_GET, .handler=antenna_get};
     const httpd_uri_t antenna_write = {.uri="/api/antenna", .method=HTTP_POST, .handler=antenna_post};
     const httpd_uri_t mlat_write = {.uri="/api/mlat", .method=HTTP_POST, .handler=mlat_post};
+    const httpd_uri_t diagnostics = {.uri="/api/system/diagnostics", .method=HTTP_GET, .handler=diagnostics_get};
+    const httpd_uri_t reboot = {.uri="/api/system/reboot", .method=HTTP_POST, .handler=reboot_post};
     err = httpd_register_uri_handler(s_server, &root);
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &api);
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &aircraft);
@@ -480,6 +607,8 @@ esp_err_t web_ui_start(size_t (*aircraft_count)(void), traffic_handle_t traffic)
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &antenna_read);
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &antenna_write);
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &mlat_write);
+    if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &diagnostics);
+    if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &reboot);
     if (err != ESP_OK) {
         httpd_stop(s_server);
         s_server = NULL;

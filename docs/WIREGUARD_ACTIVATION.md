@@ -139,3 +139,24 @@ The status configured flag describes a validated active boot snapshot, not
 unsaved or disabled configuration. Validate both build modes, fresh NVS,
 malformed preference, saved ON/OFF across reboot, no cleartext fallback,
 status JSON bounds, and browser controls. All hardware tests remain pending.
+
+## Stage 7: authenticated reboot and diagnostics
+
+GET /api/system/diagnostics provides firmware version, IDF/build identity,
+ELF SHA-256, reset reason, uptime, internal/PSRAM heap and a bounded 96-entry
+status-poll history. History is sampled only while authenticated status
+requests occur, at changes in connection state/counters or every 30 seconds.
+It is volatile, not a full serial log or unattended event recorder. No
+arbitrary log strings, keys or network addresses are captured. No RF task
+or global log interception; no flash writes. JSON construction and heap
+sampling occur on the HTTP server task. Validate memory pressure under load.
+
+POST /api/system/reboot requires existing authenticated same-origin checks
+and an exact confirmation object. It schedules the existing hosted Wi-Fi
+quiesce/restart path and reports success only if task creation succeeds.
+No remote factory reset. Repeated requests are refused by reset-pending
+state. Browser confirmation warns about losing the VPN when settings change.
+The local physical recovery path is still required. System UI can retrieve
+and download diagnostics; it clears diagnostic data on logout/session expiry.
+Reboot, response delivery, hosted C6 recovery, and endpoint auth require
+hardware validation. OTA and autonomous bounded event logging remain pending.
