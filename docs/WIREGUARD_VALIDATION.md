@@ -1,0 +1,80 @@
+# WireGuard integration validation — ESP-IDF 6.0.3
+
+No firmware build or device testing has yet been performed for this branch.
+Do not flash, merge or deploy based on static source review alone.
+
+## First builds (Windows ESP-IDF terminal)
+
+Keep existing sdkconfig, sdkconfig.defaults and production build directory.
+Use a separate clean configuration and build directory for each mode. If
+using local modified defaults, inspect them for conflicts first. The overlay
+targets the rev3.2 test board; repository baseline for older silicon remains.
+
+```powershell
+git fetch origin
+git switch feature/wireguard-activation
+git pull --ff-only
+idf.py --version
+idf.py -B build-validation-lan -D SDKCONFIG=sdkconfig.validation.lan -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;tools/validation/sdkconfig.p4-v3.defaults;tools/validation/sdkconfig.lan.defaults" build
+idf.py -B build-validation-vpn -D SDKCONFIG=sdkconfig.validation.vpn -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;tools/validation/sdkconfig.p4-v3.defaults;tools/validation/sdkconfig.vpn.defaults" build
+idf.py -B build-validation-maint -D SDKCONFIG=sdkconfig.validation.maint -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;tools/validation/sdkconfig.p4-v3.defaults;tools/validation/sdkconfig.vpn.defaults;tools/validation/sdkconfig.maintenance.defaults" build
+```
+
+Review resolved configs: target esp32p4, REV_MIN_FULL=301, 16 MB flash,
+USB DMA PSRAM, balanced USB FIFO, MLAT sample clock enabled and throughput
+calibration disabled. No secure boot, flash encryption, anti-rollback or
+signed OTA activation in this matrix. Do not proceed if values differ.
+Verify the VPN compile commands include ESP_IDF_LWIP_HOOK_FILENAME on lwIP
+sources and map contains adsbin_ip4_route_src/adsbin_ip4_input. Verify actual
+compiled lwIP submodule and WireGuard component revision; dependency lock
+is generated locally. Check all warnings and firmware size vs 3 MiB slot.
+Check unsigned/no-rollback builds do not expose upload or confirmation.
+
+## Security gates before off-site deployment
+
+1. Use dedicated disposable UDM peer, test network and administrator password.
+   No private keys in Git, CI, logs, chat, screenshots or firmware defaults.
+2. HTTP login/configuration is not end-to-end TLS. The open recovery AP and
+   private-LAN access policy remain development only. WireGuard protects only
+   its tunnel segment. Restrict UDM access to the explicit management host and
+   DietPi test port; never forward web or Beast ports publicly.
+3. Vault AES-GCM key is stored in ordinary NVS. This is not hardware-backed
+   encryption. Evaluate P4-supported NVS encryption schemes against the actual
+   rev3.2 hardware; design backup/reprovisioning and partition migration before
+   modifying flash. Do not enable flash encryption or burn eFuses in this task.
+   Existing NVS auto-erase recovery also needs production review.
+4. For reversible signed OTA, use IDF signed-app verification on update
+   without hardware Secure Boot, with a locally held release signing key and
+   matching initial signed firmware and rollback-enabled bootloader. The
+   exact signing scheme, trust-root handling, initial VALID-state bootstrap
+   and recovery process require a dedicated bench validation. No signing
+   key generation or bootloader changes yet. Signed update verification is
+   not physical-extraction protection.
+5. Separate production provisioning/security work from initial VPN test.
+   Require a password-protected/time-limited physical recovery AP and
+   authenticated TLS (including browser trust plan) or another verified
+   protected provisioning path before use with production credentials.
+
+## Bench acceptance sequence
+
+- LAN-only build regression first, then VPN build with saved preference OFF:
+  no plaintext fallback; local recovery AP remains reachable.
+- Save dedicated UDM DDNS, peer keys, tunnel address and DietPi test destination;
+  enable on reboot. Verify time sync, actual handshake and link recovery.
+- Capture traffic on the physical Wi-Fi side during connect, established
+  transmission, tunnel loss/reconnect and overlapping-subnet tests. Require
+  zero plaintext Beast or tunnel-source HTTP/TCP packets. Verify lwIP hook
+  invocation and sink-netif behavior, IPv6 rejection and tunnel IP collisions.
+- Enable remote-web only in the maintenance build. Verify authorized /32,
+  unauthorized peers, forged physical ingress, login/Host/Origin/session
+  checks and remote access from a genuinely external network.
+- Verify reboot, diagnostics, memory high-water marks and sustained 2 MS/s,
+  USB/DSP drops, timestamps and Beast reconnects. Compare RF tests using the
+  same antenna conditions; do not infer MLAT accuracy from synchronization.
+- Signed OTA is a later isolated test: bootstrap confirmed signed baseline,
+  reject unsigned/wrong-project/truncated images, power loss, no-confirm
+  timeout, early startup hang/reset, successful confirm and rollback. Do not
+  flash security-enabled firmware without a tested serial recovery path.
+
+Do not start or modify production DietPi containers. Resume only the existing
+ADSBin test bridge and PiAware instance after local receiver validation.

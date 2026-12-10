@@ -46,8 +46,10 @@ static void trial_task(void *arg)
         if(expired) {
             ESP_LOGW(TAG,"OTA trial expired; requesting rollback");
             esp_err_t e=esp_ota_mark_app_invalid_rollback();
-            if(e!=ESP_OK)ESP_LOGE(TAG,"Rollback marking failed: %s",esp_err_to_name(e));
-            /* Pending-verify state also rolls back on reset with a compatible bootloader. */
+            if(e!=ESP_OK) {
+                ESP_LOGE(TAG,"Rollback marking failed: %s; physical recovery required",esp_err_to_name(e));
+                break;
+            }
             if(device_security_request_restart()!=ESP_OK)esp_restart();
             break;
         }

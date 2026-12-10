@@ -17,6 +17,16 @@
 #include "remote_beast.h"
 #include "remote_wireguard.h"
 static const char *TAG="web_secure";
+static void clear_bytes(void *p,size_t n) {
+    volatile unsigned char *v=p;
+    while(n--)*v++=0;
+}
+static void clear_config_json(cJSON *root) {
+    if(root) for(cJSON *v=root->child;v;v=v->next)
+        if(cJSON_IsString(v)&&v->valuestring)
+            clear_bytes(v->valuestring,strlen(v->valuestring));
+    cJSON_Delete(root);
+}
 static esp_err_t metadata(httpd_req_t *r){
     if(!web_auth_require(r)) return ESP_OK;
     nvs_handle_t n;
@@ -66,13 +76,13 @@ static esp_err_t save(httpd_req_t *r){
     int got=0;
     while(got<r->content_len){
         int n=httpd_req_recv(r,body+got,r->content_len-got);
-        if(n<=0)return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Incomplete request");
+        if(n<=0){clear_bytes(body,sizeof(body));return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Incomplete request");}
         got+=n;
     }
     cJSON *root=cJSON_Parse(body);
-    memset(body,0,sizeof(body));
+    clear_bytes(body,sizeof(body));
     if(!root||!cJSON_IsObject(root)){
-        cJSON_Delete(root);
+        clear_config_json(root);
         return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Invalid JSON");
     }
     const char *keys[]={"wifi_ssid","beast_host","beast_port",
@@ -84,46 +94,49 @@ static esp_err_t save(httpd_req_t *r){
         for(unsigned i=0;i<sizeof(keys)/sizeof(keys[0]);i++)if(item->string&&strcmp(item->string,keys[i])==0){idx=(int)i;break;}
         if(idx<0||!cJSON_IsString(item)||!item->valuestring||
            strlen(item->valuestring)>limits[idx]){
-            cJSON_Delete(root);
+            clear_config_json(root);
             return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Invalid field");
         }
         if((idx==8||idx==12) &&
            (strlen(item->valuestring)!=1 ||
             (item->valuestring[0]!='0' && item->valuestring[0]!='1'))) {
-            cJSON_Delete(root);
+            clear_config_json(root);
             return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Invalid enable value");
         }
         if(idx==12 && !strcmp(item->valuestring,"1")) {
             remote_wireguard_status_t vpn;
             remote_wireguard_get_status(&vpn);
-            if(!vpn.supported) { cJSON_Delete(root); return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"VPN build capability disabled"); }
+            if(!vpn.supported) { clear_config_json(root); return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"VPN build capability disabled"); }
         }
         if(idx==9 || idx==10 || (idx==3 && item->valuestring[0])){
             const char *k=item->valuestring;
             if(strlen(k)!=44 || k[43]!='=' || strspn(k,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")!=43){
-                cJSON_Delete(root); return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Invalid WireGuard base64 key");
+                clear_config_json(root); return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Invalid WireGuard base64 key");
             }
         }
         if(idx==7){
             size_t pwlen=strlen(item->valuestring);
             if(pwlen<8 || pwlen>63){
-                cJSON_Delete(root);
+                clear_config_json(root);
                 return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Test Wi-Fi password must be 8-63 characters");
             }
         }
         if((idx==2||idx==6)&&item->valuestring[0]){
             char *end=NULL;long port=strtol(item->valuestring,&end,10);
             if(!end||*end||port<1||port>65535){
-                cJSON_Delete(root);return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Invalid port");
+                clear_config_json(root);return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Invalid port");
             }
         }
         if((idx==1||idx==5||idx==11)&&item->valuestring[0]&&!is_ipv4(item->valuestring)){
-            cJSON_Delete(root);return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Invalid IPv4 address");
+            clear_config_json(root);return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Invalid IPv4 address");
         }
     }
+    /* Reject duplicate keys: avoid validation/lookup vs write divergence. */
+    for(const cJSON *v=root->child;v;v=v->next)for(const cJSON *q=v->next;q;q=q->next)
+        if(!strcmp(v->string,q->string)){clear_config_json(root);return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Duplicate field");}
     const cJSON *beast_enable=cJSON_GetObjectItemCaseSensitive(root,"beast_enabled");
     if(cJSON_IsString(beast_enable) && !strcmp(beast_enable->valuestring,"1") && !remote_beast_destination_configured()) {
-        cJSON_Delete(root);
+        clear_config_json(root);
         return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Save Beast destination first");
     }
     nvs_handle_t n;
@@ -138,7 +151,7 @@ static esp_err_t save(httpd_req_t *r){
         if(err==ESP_OK)err=nvs_commit(n);
         nvs_close(n);
     }
-    cJSON_Delete(root);
+    clear_config_json(root);
     if(err!=ESP_OK)return httpd_resp_send_err(r,HTTPD_500_INTERNAL_SERVER_ERROR,"NVS commit failed");
     remote_beast_reload_policy();
     httpd_resp_set_type(r,"application/json");
@@ -195,20 +208,20 @@ static esp_err_t connect_start(httpd_req_t *r) {
     int count=0;
     while(count<r->content_len) {
         int n=httpd_req_recv(r,body+count,r->content_len-count);
-        if(n<=0) {memset(body,0,sizeof(body));return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Incomplete body");}
+        if(n<=0) {clear_bytes(body,sizeof(body));return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Incomplete body");}
         count+=n;
     }
     cJSON *obj=cJSON_Parse(body);
-    memset(body,0,sizeof(body));
+    clear_bytes(body,sizeof(body));
     cJSON *ssid=obj?cJSON_GetObjectItemCaseSensitive(obj,"ssid"):NULL;
     cJSON *pass=obj?cJSON_GetObjectItemCaseSensitive(obj,"password"):NULL;
     if(!cJSON_IsString(ssid)||!cJSON_IsString(pass)||!ssid->valuestring||!pass->valuestring||
        !ssid->valuestring[0]||strlen(ssid->valuestring)>32||strlen(pass->valuestring)>63) {
-        cJSON_Delete(obj);
+        clear_config_json(obj);
         return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Invalid Wi-Fi credentials");
     }
     esp_err_t e=wifi_station_provision(ssid->valuestring,pass->valuestring);
-    cJSON_Delete(obj);
+    clear_config_json(obj);
     if(e==ESP_ERR_INVALID_ARG)return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Invalid password length");
     if(e!=ESP_OK){httpd_resp_set_status(r,"409 Conflict");return httpd_resp_sendstr(r,"Wi-Fi operation busy");}
     httpd_resp_set_type(r,"application/json");

@@ -1539,7 +1539,7 @@ esp_err_t adsbin_app_start(void)
  */
 void app_main(void)
 {
+    web_ota_trial_start();
     ESP_ERROR_CHECK(adsbin_app_init());
     ESP_ERROR_CHECK(adsbin_app_start());
-    web_ota_trial_start();
 }

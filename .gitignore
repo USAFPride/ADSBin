@@ -24,3 +24,9 @@ PERF_OVERHAUL_PLAN.md
 # Per-device web admin certificate/private key: never commit
 components/web_ui/certs/*.pem
 components/web_ui/*.pem
+
+# Local signing material and isolated validation builds (never commit private keys).
+/signing/
+/*.pem
+/build-validation-*/
+/sdkconfig.validation.*

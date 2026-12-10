@@ -184,3 +184,15 @@ the candidate implements the trial protocol. The previous slot is retained
 until a subsequent upload. Never deploy an untested image remotely.
 Build, signer provisioning, bootstrap procedure, power-loss, rejected image,
 timeout, rollback and full receiver regression tests remain outstanding.
+
+## Stage 9: integration review and reversible validation preparation
+
+Fixed persistent-key AES-GCM self-test nonce reuse, atomic restart claim,
+configuration JSON secret wiping and duplicate fields, and moved trial timer
+before app initialization. Rollback-marking failure now stops automatic
+restart and reports recovery needed. These changes do not implement encrypted
+NVS or end-to-end TLS. Added local build overlays for LAN, VPN and remote web
+on P4 rev3.2; no change to default silicon family. See WIREGUARD_VALIDATION.md.
+Hardware security, signing trust root/bootstrap and tests are still blocked
+on local device/toolchain validation. Existing CI targets obsolete branch;
+local builds are the initial gate. No eFuse or production changes.
