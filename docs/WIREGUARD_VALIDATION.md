@@ -78,3 +78,12 @@ Check unsigned/no-rollback builds do not expose upload or confirmation.
 
 Do not start or modify production DietPi containers. Resume only the existing
 ADSBin test bridge and PiAware instance after local receiver validation.
+
+## Automated compile gate
+
+The remote-build workflow now targets feature/wireguard-activation and relevant
+pull requests to main using the ESP-IDF 6.0.3 container. Three independent jobs
+build the same bench overlays and check resolved settings, application size,
+and VPN hook compilation/map presence. No credentials, signing keys, flashing
+or deployment. This gate does not establish runtime routing safety. Container
+availability and dependency resolution are themselves subject to the first run.
