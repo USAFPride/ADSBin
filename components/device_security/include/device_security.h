@@ -15,3 +15,4 @@ bool device_security_has_secret(const char *name);
 void device_security_start_reset_button(void);
 bool device_security_reset_pending(void);
 void device_security_schedule_restart(void);
+esp_err_t device_security_request_restart(void);

@@ -24,3 +24,29 @@ PERF_OVERHAUL_PLAN.md
 # Per-device web admin certificate/private key: never commit
 components/web_ui/certs/*.pem
 components/web_ui/*.pem
+
+# Local signing material and isolated validation builds (never commit private keys).
+/signing/
+/*.pem
+/build-validation-*/
+/sdkconfig.validation.*
+
+
+# Local bench captures, device exports and deployment credentials.
+/log.adsbin.*
+/overnight_logs/
+*.pcap
+*.pcapng
+*.conf.local
+.env
+.env.local
+/device-config*.json
+
+# Local configuration backups and diagnostics.
+/sdkconfig.bak
+/sdkconfig.defaults.original
+/sdkconfig.*.bak
+/sdkconfig.*.old
+/sdkconfig.*.local
+/sdkconfig.*.original
+/overnight_adsbin.py

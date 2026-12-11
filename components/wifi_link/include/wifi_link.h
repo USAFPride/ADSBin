@@ -1,19 +1,15 @@
 /**
  * @file    wifi_link.h
- * @brief   Bring up the on-board ESP32-C6 as an OPEN Wi-Fi SoftAP (no password).
+ * @brief   Wi-Fi setup access point and station connectivity.
  *
  * @details
- *   ADSBin streams GDL90 to ForeFlight over Wi-Fi (plan S10). On the Waveshare
- *   ESP32-P4-WIFI6 the P4 has no radio of its own - the Wi-Fi PHY lives on the
- *   companion ESP32-C6, reached over SDIO. With the esp_wifi_remote "hosted"
- *   backend enabled in sdkconfig, the ordinary esp_wifi.h calls used here are
- *   transparently RPC'd to the C6, so this file is plain, board-agnostic
- *   esp_wifi usage: it neither knows nor cares that the radio is remote.
+ *   The ESP32-P4 uses its companion ESP32-C6 for Wi-Fi through SDIO.
+ *   ESP-Hosted and esp_wifi_remote provide the standard Wi-Fi API.
  *
- *   Stands up a single open access point (::WIFI_AUTH_OPEN, no PSK) so a tablet
- *   running ForeFlight can join and receive the UDP GDL90 broadcast (the UDP
- *   transport is a separate unit). The AP carries no traffic of its own - it is
- *   purely the L2 fabric for the broadcast.
+ *   The setup access point provides local receiver configuration.
+ *   Station connectivity supports configured Beast forwarding and
+ *   optional WireGuard transport. Device authentication and access
+ *   policies are handled by the applicable security components.
  *
  *   Ownership: this unit owns the Wi-Fi/netif/event bring-up and tolerates a
  *   system where NVS / the default event loop were already started elsewhere

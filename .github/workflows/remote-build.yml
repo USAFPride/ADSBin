@@ -1,47 +1,79 @@
 name: ESP32-P4 remote receiver build
 on:
   push:
-    branches: [feature/wireguard-integration]
+    branches: [feature/wireguard-activation, refactor/remove-legacy-functionality]
   pull_request:
-    branches: [feature/remote-adsb-wireguard]
+    branches: [main]
+    paths:
+      - 'components/**'
+      - 'main/**'
+      - 'tools/validation/**'
+      - 'tools/bench/**'
+      - 'tools/qc.bat'
+      - 'sdkconfig.defaults'
+      - 'CMakeLists.txt'
+      - 'partitions.csv'
+      - '.github/workflows/remote-build.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
 concurrency:
   group: remote-p4-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+
+  host-tests:
+    name: Offline host regression tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate Python syntax
+        run: python3 -m compileall -q tools/bench
+      - name: Run offline regression tests
+        run: python3 -m unittest discover -s tools/bench/tests -p "test_*.py" -v
+
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        mode: [upstream, remote-lan, wireguard]
+        mode: [lan, vpn, maintenance]
     container:
-      image: espressif/idf:v6.0.1
+      image: espressif/idf:v6.0.3
     steps:
-      - uses: actions/checkout@v4
-      - name: Build ESP32-P4 firmware
+      - uses: actions/checkout@v7
+      - name: Build and verify resolved configuration
         shell: bash
+        env:
+          MODE: ${{ matrix.mode }}
         run: |
+          set -euo pipefail
           . /opt/esp/idf/export.sh
-          python -m pip install --disable-pip-version-check --upgrade 'idf-component-manager==2.5.2'
-          python -m pip show idf-component-manager
-          if [ "${{ matrix.mode }}" = "remote-lan" ]; then
-            cat >> sdkconfig.defaults <<'EOF'
-          CONFIG_ADSBIN_REMOTE_ENABLE=y
-          CONFIG_ADSBIN_REMOTE_WIFI_SSID="test-wifi"
-          CONFIG_ADSBIN_REMOTE_WIFI_PASSWORD="test-password"
-          CONFIG_ADSBIN_REMOTE_ALLOW_UNENCRYPTED_LAN=y
-          EOF
-          fi
-          if [ "${{ matrix.mode }}" = "wireguard" ]; then
-            cat >> sdkconfig.defaults <<'EOF'
-          CONFIG_ADSBIN_REMOTE_ENABLE=y
-          CONFIG_ADSBIN_REMOTE_WIREGUARD=y
-          CONFIG_ADSBIN_REMOTE_WIFI_SSID="ci-test-ssid"
-          CONFIG_ADSBIN_REMOTE_HOST="198.51.100.20"
-          EOF
-          fi
-          idf.py set-target esp32p4
-          idf.py build
+          idf.py --version
+          git -C "$IDF_PATH" rev-parse HEAD
+          git -C "$IDF_PATH/components/lwip/lwip" rev-parse HEAD
+          defaults="sdkconfig.defaults;tools/validation/sdkconfig.p4-v3.defaults"
+          case "$MODE" in
+            lan) defaults="$defaults;tools/validation/sdkconfig.lan.defaults" ;;
+            vpn) defaults="$defaults;tools/validation/sdkconfig.vpn.defaults" ;;
+            maintenance) defaults="$defaults;tools/validation/sdkconfig.vpn.defaults;tools/validation/sdkconfig.maintenance.defaults" ;;
+            *) exit 1 ;;
+          esac
+          idf.py -B "build-validation-$MODE" -D "SDKCONFIG=sdkconfig.validation.$MODE" -D "SDKCONFIG_DEFAULTS=$defaults" -D IDF_TARGET=esp32p4 build
+          python tools/validation/check_build.py "$MODE" "sdkconfig.validation.$MODE" "build-validation-$MODE"
+      - name: Save build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: validation-${{ matrix.mode }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            sdkconfig.validation.${{ matrix.mode }}
+            build-validation-${{ matrix.mode }}/log/
+            build-validation-${{ matrix.mode }}/adsbin.map
+            dependencies.lock

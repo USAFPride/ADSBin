@@ -26,7 +26,7 @@ static const char *TAG = "device_sec";
 static SemaphoreHandle_t lock;
 static uint8_t vault_key[32];
 static bool ready;
-static volatile bool resetting;
+static bool resetting;
 static bool configured;
 typedef struct {
     uint8_t salt[16];
@@ -115,6 +115,7 @@ esp_err_t device_security_init(void) {
     /* Verify the configured crypto backend on boot, not after claiming device. */
     uint8_t test_salt[16]={0}, hash[32], nonce[12]={0}, enc[32], dec[16];
     size_t enc_len=0,dec_len=0;
+    esp_fill_random(nonce,sizeof(nonce));
     bool good=hash_password("self-test",test_salt,hash) &&
         crypt(true,"selftest",nonce,(const uint8_t*)"test",4,enc,sizeof(enc),&enc_len)==ESP_OK &&
         crypt(false,"selftest",nonce,enc,enc_len,dec,sizeof(dec),&dec_len)==ESP_OK &&
@@ -124,9 +125,9 @@ esp_err_t device_security_init(void) {
     ready=true;
     return ESP_OK;
 }
-bool device_security_ready(void) { return ready && !resetting; }
+bool device_security_ready(void) { return ready && !__atomic_load_n(&resetting,__ATOMIC_ACQUIRE); }
 bool device_security_configured(void) { return configured; }
-bool device_security_reset_pending(void) { return resetting; }
+bool device_security_reset_pending(void) { return __atomic_load_n(&resetting,__ATOMIC_ACQUIRE); }
 bool device_security_valid_password(const char *p) {
     if(!p) return false;
     size_t n=strlen(p);
@@ -233,17 +234,23 @@ static void quiesce_wifi(void) {
 }
 static void restart_task(void *arg) {
     (void)arg;
-    resetting=true;
     vTaskDelay(pdMS_TO_TICKS(1200));
     quiesce_wifi();
     esp_restart();
 }
+esp_err_t device_security_request_restart(void) {
+    if (!ready || __atomic_exchange_n(&resetting,true,__ATOMIC_ACQ_REL)) return ESP_ERR_INVALID_STATE;
+    if(xTaskCreatePinnedToCore(restart_task,"sec_reboot",4096,NULL,4,NULL,1)!=pdPASS) {
+        __atomic_store_n(&resetting,false,__ATOMIC_RELEASE);
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
 void device_security_schedule_restart(void) {
-    if(xTaskCreatePinnedToCore(restart_task,"sec_reboot",2048,NULL,4,NULL,1)!=pdPASS)
-        esp_restart();
+    (void)device_security_request_restart();
 }
 static void factory_reset(void) {
-    resetting=true;
+    if(__atomic_exchange_n(&resetting,true,__ATOMIC_ACQ_REL)) return;
     ESP_LOGW(TAG,"Physical factory reset requested");
     /* Stop link before erasing configuration. Clear co-processor saved Wi-Fi
      * settings; RF calibration and firmware remain on that processor. */
@@ -271,7 +278,7 @@ static void reset_task(void *arg) {
             if(!stable) {
                 int64_t now=esp_timer_get_time();
                 if(!first || now-first>10000000) { first=now; presses=0; }
-                if(++presses>=5) { factory_reset(); vTaskDelete(NULL); }
+                if(++presses>=5 && !device_security_reset_pending()) { factory_reset(); vTaskDelete(NULL); }
             }
         }
         vTaskDelay(pdMS_TO_TICKS(20));

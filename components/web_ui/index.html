@@ -106,13 +106,16 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 <div class="panel"><h2>VPN configuration</h2>
 <div class="row"><div><label for="vpnProtocol">VPN protocol</label><select id="vpnProtocol"><option value="wireguard" selected>WireGuard</option></select><p class="small">WireGuard is the initial protocol. Additional protocols may be added in future releases.</p></div></div>
 <div id="wireguardConfig"><h2 style="margin-top:20px">WireGuard client</h2>
-<div class="notice">Credentials are stored in the development vault and never displayed after saving. WireGuard tunnel activation is not yet implemented.</div>
+<p id="wgRuntimeStatus" class="small" role="status">Waiting for VPN status…</p>
+<label style="display:flex;align-items:center;gap:10px;width:fit-content"><input type="checkbox" id="wgEnable" style="width:auto;padding:0;margin:0;flex:none" disabled> Enable WireGuard on next boot</label>
+<div class="notice">Credentials are stored in the development vault and never displayed after saving. VPN changes apply after reboot. VPN-capable test firmware never forwards Beast traffic over plaintext Wi-Fi, even when VPN is disabled.</div>
 <div class="row">
 <div><label for="wgPriv">Client private key</label><input id="wgPriv" type="password" autocomplete="off" placeholder="Base64 private key; blank keeps saved key"></div>
-<div><label for="wgPsk">Preshared key (optional)</label><input id="wgPsk" type="password" autocomplete="off" placeholder="Blank keeps saved key"></div><div><label for="wgPub">Server public key</label><input id="wgPub" type="text" autocomplete="off"></div>
+<div><label for="wgPsk">Preshared key (optional)</label><input id="wgPsk" type="password" autocomplete="off" placeholder="Blank keeps saved key"></div><div><label for="wgPub">Server public key</label><input id="wgPub" type="password" autocomplete="off" placeholder="Base64 server public key"></div>
 <div><label for="wgEndpoint">VPN endpoint</label><input id="wgEndpoint" placeholder="hostname or IPv4"></div>
 <div><label for="wgPort">UDP port</label><input id="wgPort" type="number" value="51820" min="1" max="65535"></div>
 <div><label for="wgIP">Tunnel IPv4</label><input id="wgIP" placeholder="192.0.2.20"></div>
+<div><label for="wgMgmt">Authorized management IPv4</label><input id="wgMgmt" placeholder="Optional single private IPv4"><p class="small">Blank disables remote web access. Requires experimental remote-web build and reboot.</p></div>
 </div><p id="wireguardSaveNotice" class="small"></p><button id="saveWireGuard" class="primary" type="button">Save WireGuard settings</button>
 </div></div></section>
 <section id="receiver" hidden>
@@ -146,7 +149,15 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 <p class="small">Controls sample-derived timestamps in Beast output, without stopping ADS-B reception or forwarding. Remote synchronization requires explicit feedback from the feeder.</p></div>
 </section>
 <section id="security" hidden><div class="panel"><h2>Device password</h2><p class="small">The password secures web administration only. The AP remains open. Changing the password invalidates every session without restarting the receiver.</p><form id="changeForm"><div class="row"><div><label for="currentPass">Current password</label><input id="currentPass" type="password" required autocomplete="current-password"></div><div><label for="newPass">New password</label><input id="newPass" type="password" required autocomplete="new-password"></div><div><label for="confirmPass">Confirm password</label><input id="confirmPass" type="password" required autocomplete="new-password"></div></div><p id="passwordMessage" class="small" role="status"></p><button class="primary">Change password</button></form></div><div class="panel"><h2>Local management</h2><p class="small">Authenticate from the internal AP or any reachable private IPv4 network, including routed VLANs. No subnet allowlist is required. Do not expose HTTP to the Internet.</p></div><div class="panel"><h2>Physical recovery</h2><p class="small">Press and release BOOT five times within ten seconds to erase saved settings and return to first-time setup. RST only restarts the device. No remote factory reset endpoint exists.</p></div><div class="panel"><h2>Development storage protection</h2><p class="small">AES-GCM encrypted secret values; PBKDF2 password hash; key stored in flash for reversible development. No eFuse programming or production physical-extraction protection. HTTP has no transport encryption.</p></div></section><section id="system" hidden>
-<div class="panel"><h2>Maintenance</h2><p class="small">Firmware update, reboot, configuration import/export, and secure provisioning will be added after authentication and recovery safeguards.</p></div>
+<div class="panel"><h2>Maintenance</h2>
+<p class="small">Reboot applies saved VPN settings and interrupts the receiver. Remote access may not return if the saved network or VPN configuration is invalid. No settings are erased.</p>
+<button id="systemReboot" type="button">Reboot receiver</button><p id="systemRebootNotice" class="small" role="status"></p>
+<h2>System diagnostics</h2><p class="small">Recent status-poll history, firmware build, heap and reset reason. RAM only; history is lost on reboot and is not a full serial log.</p>
+<button id="systemDiag" type="button">Refresh diagnostics</button> <button id="systemDownload" type="button" disabled>Download JSON</button>
+<pre id="systemDiagOut">Select Refresh diagnostics.</pre>
+<h2>Firmware update</h2><p class="small">Signed ADSBin application image only. Stage to inactive slot, then reboot separately. Confirm the trial only after verifying receiver and remote access; otherwise rollback is requested after ten minutes.</p>
+<p id="otaStatus" class="small">Select Check update status.</p><button id="otaCheck" type="button">Check update status</button>
+<input id="otaFile" type="file" accept=".bin" disabled><button id="otaUpload" type="button" disabled>Stage signed image</button> <button id="otaConfirm" type="button" disabled>Confirm running firmware</button><p id="otaNotice" class="small"></p></div>
 <details class="panel aircraft-panel" id="advancedDiagnostics">
 <summary class="aircraft-heading"><span class="aircraft-heading-label">Advanced Diagnostics</span><svg class="aircraft-chevron" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
 <div class="aircraft-panel-body"><div class="panel"><h2>RF tuner (USB slot 0)</h2><p id="tunerStatus" class="small" role="status">Waiting for telemetry…</p><p class="small">PLL lock is the last hardware check during tuning, not a continuous measurement. Power down before replacing an SDR.</p></div>
@@ -182,6 +193,9 @@ $('landingLogin').addEventListener('click',()=>{
  else{$('authPass').value='';$('authConfirm').value='';}
 });
 function showAuth(configured,msg='') {
+  for(const id of ['wgPriv','wgPsk','wgPub']){const el=$(id);el.value='';el.placeholder='';delete el.dataset.saved;}
+  $('otaFile').value='';$('otaFile').disabled=true;$('otaUpload').disabled=true;$('otaConfirm').disabled=true;$('otaNotice').textContent='';$('otaStatus').textContent='Select Check update status.';
+  systemDiagData=null;$('systemDownload').disabled=true;$('systemDiagOut').textContent='Select Refresh diagnostics.';$('systemReboot').disabled=false;$('systemRebootNotice').textContent='';
  authenticated=false;
  resetAircraftMap();
  if(polling){clearInterval(polling);polling=null;}
@@ -253,21 +267,95 @@ document.querySelectorAll('nav button[data-tab]').forEach(button=>button.addEven
   document.querySelectorAll('#app section').forEach(s=>s.hidden=s.id!==button.dataset.tab);
   if(button.dataset.tab==='map'){clearAircraftMapSnapshot();refreshMapOrigin().then(()=>refreshAircraft());}else{clearMapRadar();}
 }));
+let systemDiagData=null;
+$('systemDiag').addEventListener('click',async()=>{
+ const session=mapSession;
+ $('systemDiag').disabled=true;$('systemDownload').disabled=true;systemDiagData=null;
+ try{
+  const r=await fetch('/api/system/diagnostics',{cache:'no-store'});
+  if(r.status===401){showAuth(true,'Session expired. Log in again.');return;}
+  if(!r.ok)throw Error('HTTP '+r.status);
+  const data=await r.json();
+  if(!authenticated||session!==mapSession)return;
+  systemDiagData=data;$('systemDiagOut').textContent=JSON.stringify(data,null,2);$('systemDownload').disabled=false;
+ }catch(e){if(authenticated&&session===mapSession)$('systemDiagOut').textContent='Diagnostics unavailable: '+e.message;}
+ finally{$('systemDiag').disabled=false;}
+});
+$('systemDownload').addEventListener('click',()=>{
+ if(!authenticated||!systemDiagData)return;
+ const url=URL.createObjectURL(new Blob([JSON.stringify(systemDiagData,null,2)],{type:'application/json'}));
+ const a=document.createElement('a');a.href=url;a.download='adsbin-diagnostics.json';a.click();
+ setTimeout(()=>URL.revokeObjectURL(url),1000);
+});
+$('systemReboot').addEventListener('click',async()=>{
+ if(!authenticated||!confirm('Reboot ADSBin? The receiver and VPN will disconnect. Verify saved settings and physical recovery access first.'))return;
+ $('systemReboot').disabled=true;
+ try{
+  const result=await authPost('/api/system/reboot',{confirm:true});
+  if(!result.restart_scheduled)throw Error('Restart not confirmed');
+  $('systemRebootNotice').textContent='Restart scheduled. Reconnect to the receiver and reload the page after startup.';
+ }catch(e){$('systemRebootNotice').textContent='Restart not confirmed: '+e.message+'. Check whether the receiver has restarted before retrying.';$('systemReboot').disabled=false;}
+});
+async function otaRefresh(){
+ const session=mapSession;
+ $('otaUpload').disabled=true;$('otaFile').disabled=true;$('otaConfirm').disabled=true;
+ try{
+  const r=await fetch('/api/system/ota',{cache:'no-store'});
+  if(!r.ok)throw Error('HTTP '+r.status);
+  const d=await r.json();
+  if(!authenticated||session!==mapSession)return;
+  $('otaStatus').textContent=(d.supported?'Signed OTA enabled':'Signed upload disabled')+' · running '+d.running+' · next boot '+d.boot+(d.trial?' · confirmation pending':'')+(d.staged?' · reboot required':'');
+  $('otaFile').disabled=$('otaUpload').disabled=!d.supported||d.trial||d.staged;
+  $('otaConfirm').disabled=!d.trial;
+ }catch(e){if(authenticated&&session===mapSession)$('otaStatus').textContent='Update status unavailable: '+e.message;}
+}
+$('otaCheck').addEventListener('click',otaRefresh);
+$('otaUpload').addEventListener('click',async()=>{
+ const file=$('otaFile').files[0];
+ if(!authenticated||!file||!confirm('Stage this signed ADSBin image? Flash writing may interrupt reception. Keep physical recovery available.'))return;
+ $('otaUpload').disabled=true;$('otaFile').disabled=true;$('otaNotice').textContent='Uploading and verifying…';
+ try{
+  const r=await fetch('/api/system/ota',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});
+  if(!r.ok)throw Error((await r.text()).slice(0,160));
+  const d=await r.json();if(!d.staged)throw Error('Stage not confirmed');
+  $('otaNotice').textContent='Image staged. Use Reboot receiver to start trial.';
+ }catch(e){$('otaNotice').textContent='Stage not confirmed: '+e.message;}
+ finally{$('otaFile').value='';await otaRefresh();}
+});
+$('otaConfirm').addEventListener('click',async()=>{
+ if(!authenticated||!confirm('Confirm only after verifying Wi-Fi, intended VPN management path, Beast feed and SDR operation. Accept this firmware?'))return;
+ try{await authPost('/api/system/ota/confirm',{confirm:true});$('otaNotice').textContent='Firmware confirmed.';}
+ catch(e){$('otaNotice').textContent=e.message;}
+ await otaRefresh();
+});
 function fmt(v){return v===null||v===undefined?'—':String(v)}
-let beastEnabled=false, beastConfigured=false, beastSaving=false;
+let beastEnabled=false, beastConfigured=false, beastSaving=false, wgSupported=false;
 function updateBeastButton(){
   $('beastToggle').disabled=beastSaving||!beastConfigured;
   $('beastToggle').textContent=!beastConfigured?'Save destination first':beastEnabled?'Disable forwarding':'Enable forwarding';
 }
 $('beastToggle').addEventListener('click',async ()=>{
  if(beastSaving||!beastConfigured)return;
- if(!beastEnabled && !confirm('Enable unencrypted Beast TCP forwarding to the configured LAN destination?'))return;
+ if(!beastEnabled && !confirm(wgSupported?'Enable VPN-only Beast forwarding?':'Enable unencrypted Beast TCP forwarding to the configured LAN destination?'))return;
  const target=beastEnabled?'0':'1';
  beastSaving=true;updateBeastButton();
  try{const saved=await saveSettings({beast_enabled:target},'networkSaveNotice','Beast forwarding setting saved.');
  if(saved)beastEnabled=target==='1';}finally{beastSaving=false;updateBeastButton();refresh();}
 });
 let wifiPasswordSaved=false;
+const wgKeyMask='********';
+const wgKeyIds=['wgPriv','wgPsk','wgPub'];
+function displayWgKey(id,saved){
+ const el=$(id);el.value='';el.type='password';
+ el.dataset.saved=saved?'1':'0';
+ el.placeholder=saved?wgKeyMask:'';
+}
+function replacementWgKey(id){return $(id).value.trim();}
+for(const id of wgKeyIds){
+ const el=$(id);
+ el.addEventListener('focus',()=>{el.placeholder='';});
+ el.addEventListener('blur',()=>{el.placeholder=el.dataset.saved==='1'?wgKeyMask:'';});
+}
 const wifiPasswordMask='************';
 $('wifiPass').addEventListener('focus',()=>{if(wifiPasswordSaved && $('wifiPass').value===wifiPasswordMask){$('wifiPass').value='';$('wifiPass').type='password';}});
 $('wifiPass').addEventListener('blur',()=>{if(wifiPasswordSaved && !$('wifiPass').value){$('wifiPass').type='text';$('wifiPass').value=wifiPasswordMask;}});
@@ -363,7 +451,7 @@ async function loadSettings(){
   if(!resp.ok)throw Error('HTTP '+resp.status);
   const config=await resp.json();
   const maps={wifi_ssid:'ssid',beast_host:'beastHost',beast_port:'beastPort',
-              wg_public:'wgPub',wg_endpoint:'wgEndpoint',wg_ip:'wgIP',wg_port:'wgPort'};
+              wg_endpoint:'wgEndpoint',wg_ip:'wgIP',wg_port:'wgPort',wg_mgmt_ip:'wgMgmt'};
   Object.keys(maps).forEach(k=>{if(config[k]!==undefined)$(maps[k]).value=config[k];});
   // Effective state comes from /api/status, not the optional saved preference.
   const canSavePassword=true;
@@ -374,8 +462,10 @@ async function loadSettings(){
   $('wifiPass').placeholder='Wi-Fi password (8–63 chars)';
   $('wifiPassState').textContent=(config.wifi_password_configured?'Password saved; select field to replace. ':'No saved password. ')+
     'Stored in development vault; use test credentials only.';
-  $('wgPriv').placeholder=config.wg_private_configured?'Private key saved; blank keeps existing':'Base64 private key';
-  $('wgPsk').placeholder=config.wg_psk_configured?'Preshared key saved; blank keeps existing':'Optional base64 preshared key';
+  $('wgEnable').checked=config.wg_enabled==='1';
+  displayWgKey('wgPub',!!config.wg_public_configured);
+  displayWgKey('wgPriv',!!config.wg_private_configured);
+  displayWgKey('wgPsk',!!config.wg_psk_configured);
 
  }catch(e){
   $('networkSaveNotice').textContent='Unable to load saved settings: '+e.message;
@@ -403,7 +493,7 @@ $('saveBeast').addEventListener('click',async ()=>{
     $('networkSaveNotice').textContent='Enter a Beast port between 1 and 65535.';return;
   }
   if(await saveSettings({beast_host:host,beast_port:port},
-    'networkSaveNotice','Beast destination saved. Auto-start applies unless manually disabled; destination changes apply on next connection.'))refresh();
+    'networkSaveNotice',wgSupported?'Beast destination saved. VPN destination IP changes require reboot.':'Beast destination saved. Auto-start applies unless manually disabled; destination changes apply on next connection.'))refresh();
 });
 $('testWifi').addEventListener('click',async ()=>{
   $('wifiTestStatus').textContent='Requesting Wi-Fi connection test…';
@@ -414,12 +504,16 @@ $('testWifi').addEventListener('click',async ()=>{
   }catch(e){$('wifiTestStatus').textContent='Could not start test: '+e.message;}
 });
 $('saveWireGuard').addEventListener('click',async()=>{
- const payload={wg_public:$('wgPub').value.trim(),wg_endpoint:$('wgEndpoint').value.trim(),wg_ip:$('wgIP').value.trim(),wg_port:$('wgPort').value.trim()};
- const key=$('wgPriv').value.trim(),psk=$('wgPsk').value.trim();
+ if(!wgSupported||$('wgEnable').disabled){$('wireguardSaveNotice').textContent='VPN status unavailable; retry after status loads.';return;}
+ const payload={wg_endpoint:$('wgEndpoint').value.trim(),wg_ip:$('wgIP').value.trim(),wg_port:$('wgPort').value.trim(),wg_mgmt_ip:$('wgMgmt').value.trim()};
+ const key=replacementWgKey('wgPriv'),psk=replacementWgKey('wgPsk'),pub=replacementWgKey('wgPub');
+ if([key,psk,pub].some(v=>v===wgKeyMask)){$('wireguardSaveNotice').textContent='Enter a real replacement key or leave blank.';return;}
+ if(pub)payload.wg_public=pub;
  if(key)payload.wg_private=key;
  if(psk)payload.wg_psk=psk;
  if((key||psk)&&!confirm('Store test WireGuard credentials in the reversible development vault over local HTTP?'))return;
- if(await saveSettings(payload,'wireguardSaveNotice')){$('wgPriv').value='';$('wgPsk').value='';await loadSettings();}
+ payload.wg_enabled=$('wgEnable').checked?'1':'0';
+ if(await saveSettings(payload,'wireguardSaveNotice','WireGuard settings saved. Reboot required; disabling VPN will stop remote access.')){$('wgPriv').value='';$('wgPsk').value='';$('wgPub').value='';await loadSettings();}
 });
 
 
@@ -773,12 +867,15 @@ function serviceStatus(id,tone,label){
 function dashboardUnavailable(){
  if(!$('map').hidden){clearAircraftMapSnapshot();$('mapStatus').textContent='Receiver status unavailable.';}
  previousMessageSample=null;
- for(const id of ['receiverHealth','wifiHealth','wgHealth','beastHealth','dashboardMlat'])serviceStatus(id,'muted','Unknown');
+ wgSupported=false;$('wgEnable').disabled=true;$('wgRuntimeStatus').textContent='Status unavailable';
+  for(const id of ['receiverHealth','wifiHealth','wgHealth','beastHealth','dashboardMlat'])serviceStatus(id,'muted','Unknown');
  $('overallHealth').className='state';$('overallHealth').textContent='Status unavailable';
  for(const id of ['aircraft','trackedAircraftCount','messageRate','maxRange','temp','tempF','uptime'])$(id).textContent='—';
 }
+let statusRefreshing=false;
 async function refresh(){
- if(!authenticated)return;
+ if(!authenticated||statusRefreshing)return;
+ statusRefreshing=true;
  const session=mapSession,revision=mlatRevision;
  try{
   const r=await fetch('/api/status',{cache:'no-store'});
@@ -819,11 +916,19 @@ async function refresh(){
   serviceStatus('receiverHealth',!d.usb_present?'bad':!d.streaming?'bad':d.pll_locked===false?'bad':d.pll_locked!==true?'warn':'good',
     !d.usb_present?'Not detected':!d.streaming?'Stopped':d.pll_locked===false?'PLL not locked':d.pll_locked!==true?'Streaming · lock unknown':'Streaming');
   serviceStatus('wifiHealth',d.station_connected?'good':d.station_connecting?'warn':'bad',d.station_connected?'Connected':d.station_connecting?'Connecting':'Disconnected');
-  serviceStatus('wgHealth','muted','Not implemented');
+  wgSupported=d.wg_supported===true;
+   $('wgEnable').disabled=!wgSupported;
+   const wgLabels={unsupported:'Not available in this build',disabled:'Disabled',waiting_wifi:'Waiting for Wi-Fi',waiting_time:'Waiting for time',resolving:'Resolving DDNS',connecting:'Connecting',connected:'Connected',configuration_error:'Configuration error',dns_error:'DNS error',init_error:'Initialization error',connect_error:'Connection error',handshake_error:'Handshake unavailable',recovery_hold:'VPN recovery hold — disable and reboot before retry'};
+   const wgLabel=d.wg_connected?'Connected':d.wg_state==='connected'?'Disconnected':(wgLabels[d.wg_state]||'Unknown');
+   serviceStatus('wgHealth',d.wg_state==='configuration_error'?'warn':!wgSupported||!d.wg_enabled?'muted':d.wg_connected?'good':'warn',wgLabel);
+   $('wgRuntimeStatus').textContent=wgLabel+' · active tunnel: '+(d.wg_tunnel_ip||'—')+' · resolved endpoint: '+(d.wg_endpoint_ip||'—')+
+    ' · last handshake: '+(d.wg_last_handshake>0?new Date(d.wg_last_handshake*1000).toLocaleString():'—')+
+    ' · attempts: '+fmt(d.wg_attempts)+' · reconnects: '+fmt(d.wg_reconnects)+' · last error: '+fmt(d.wg_last_error)+
+    ' · remote web capability: '+(d.wg_remote_web_supported?'enabled':'disabled');
   if(!beastSaving){beastConfigured=d.beast_configured===true;beastEnabled=d.beast_enabled===true;updateBeastButton();}
   serviceStatus('beastHealth',!d.beast_enabled?'muted':d.beast_connected?'good':'warn',!d.beast_enabled?'Disabled':d.beast_connected?'Connected':'Connecting');
   const failed=!d.usb_present||!d.streaming||d.pll_locked===false||(Number.isFinite(t)&&t>=95);
-  const degraded=!d.station_connected||(d.beast_enabled&&!d.beast_connected)||!Number.isFinite(t)||t>=80||d.pll_locked!==true;
+  const degraded=(d.wg_enabled&&!d.wg_connected)||d.wg_state==="configuration_error"||!d.station_connected||(d.beast_enabled&&!d.beast_connected)||!Number.isFinite(t)||t>=80||d.pll_locked!==true;
   $('overallHealth').className='state '+(failed?'err':degraded?'warn':'ok');
   $('overallHealth').textContent=failed?'Receiver issue':degraded?'Attention':'Operational';
   if(d.station_connected)$('wifiTestStatus').textContent='Wi-Fi connected. DHCP: '+d.station_ip+' · RSSI: '+d.station_rssi+' dBm';
@@ -837,6 +942,7 @@ async function refresh(){
    ' · last successful send: '+(d.beast_last_send_uptime_s ? (d.uptime_s-d.beast_last_send_uptime_s)+' seconds ago' : 'not yet');
   $('raw').textContent=JSON.stringify(d,null,2);
  }catch(err){if(!authenticated||session!==mapSession)return;$('state').textContent='Web link unavailable';$('state').className='state err';dashboardUnavailable();beastConfigured=false;updateBeastButton();if(!mlatSaving&&revision===mlatRevision){mlatEnabled=null;mlatSupported=false;mlatConfigured=false;renderMlatControl();}$('tunerStatus').textContent='Status unavailable';$('temp').textContent='—';$('tempState').textContent='Unavailable';$('tempState').style.color='';}
+ finally{statusRefreshing=false;}
 }
 authState();
 </script></body></html>

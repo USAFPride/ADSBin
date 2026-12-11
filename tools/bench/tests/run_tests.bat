@@ -2,9 +2,7 @@
 REM ===========================================================================
 REM  run_tests.bat - Run the ADSBin host-only unit tests (UTF-8 / console safe).
 REM
-REM  These tests prove the PURE algorithms (CPR, GDL90 framing/CRC, sink_debug
-REM  token format) on a PC, with no firmware and no hardware. They are the host
-REM  twin of the device contracts in components/ and tools/bench/WIRE_CONTRACT.md.
+REM  Offline Mode S and CPR regression tests.
 REM
 REM  Usage:
 REM     run_tests.bat            run the whole suite (quiet)

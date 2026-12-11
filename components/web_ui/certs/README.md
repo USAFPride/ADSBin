@@ -1,6 +1,6 @@
 # ADSBin AP+STA HTTP Wi-Fi bench test
 
-**Bench only.** The ADSBin SoftAP remains open at `http://PROVISIONING_GATEWAY_IP/`.
+**Bench only.** The ADSBin SoftAP remains open at the receiver's provisioning gateway.
 Wi-Fi SSID and password can be saved via plain HTTP and ordinary, unencrypted
 NVS. This is intentionally insecure and must ONLY be used with a disposable
 test-network password. Never use credentials from a production network.
@@ -8,7 +8,7 @@ WireGuard private-key provisioning remains disabled.
 
 ## Test sequence
 1. Flash this branch to ESP32-P4 using COM5.
-2. Join Wi-Fi `ADSBin`; browse to `http://PROVISIONING_GATEWAY_IP/`.
+2. Join Wi-Fi `ADSBin`; browse to the receiver's provisioning gateway.
 3. In **Network**, enter the target router's WPA2-compatible Wi-Fi SSID and
    disposable test password (8–63 characters), and press **Save settings**.
 4. Confirm the UI responds `Saved in NVS (server confirmed)`.
@@ -18,7 +18,7 @@ WireGuard private-key provisioning remains disabled.
    disconnect count, and last disconnect reason. The password is not returned
    from `/api/config`; it only reports `wifi_password_configured`.
 7. Reboot: saved station settings will be retried automatically before SDR
-   streaming begins; verify the dashboard remains available at PROVISIONING_GATEWAY_IP.
+   streaming begins; verify the dashboard remains available at 192.168.4.1.
 8. Observe aircraft decoding, USB drops, and sample rate during Wi-Fi traffic.
 
 ESP-Hosted AP+STA support is hardware/firmware-version dependent. If the

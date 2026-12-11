@@ -1,5 +1,5 @@
 # ─────────────────────────────────────────────────────────────────────────────
-#  components/usb_rtlsdr — RTL-SDR USB-HS host driver (IMPLEMENTATION_PLAN.md S4.1).
+#  components/usb_rtlsdr — RTL-SDR USB-HS host driver (project design).
 #
 #  Core 0. Owns the IQ ring buffer it exposes via usb_rtlsdr_get_iq_ring(); the
 #  public header therefore needs RingbufHandle_t (esp_ringbuf) and iq_block_t

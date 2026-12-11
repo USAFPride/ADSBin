@@ -51,19 +51,7 @@ static bool read_credentials(wifi_config_t *cfg)
 {
     memset(cfg, 0, sizeof(*cfg));
     if (!device_security_ready() || !device_security_configured()) return false;
-#ifdef CONFIG_ADSBIN_REMOTE_ENABLE
-    const char *default_ssid = CONFIG_ADSBIN_REMOTE_WIFI_SSID;
-    const char *default_pass = CONFIG_ADSBIN_REMOTE_WIFI_PASSWORD;
-#else
-    const char *default_ssid = "";
-    const char *default_pass = "";
-#endif
-    size_t n = strlen(default_ssid);
-    if (n > sizeof(cfg->sta.ssid)) n = sizeof(cfg->sta.ssid);
-    memcpy(cfg->sta.ssid, default_ssid, n);
-    n = strlen(default_pass);
-    if (n > sizeof(cfg->sta.password)) n = sizeof(cfg->sta.password);
-    memcpy(cfg->sta.password, default_pass, n);
+    /* Credentials must be provisioned at runtime. */
     nvs_handle_t prefs;
     if (nvs_open("web_cfg", NVS_READONLY, &prefs) == ESP_OK) {
         char ssid[33] = {0};

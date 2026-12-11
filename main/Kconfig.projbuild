@@ -4,11 +4,11 @@ menu "ADSBin web management"
         bool "Enable bench-only HTTP bench configuration including temporary test Wi-Fi password"
         default y
         help
-            Enables public, unauthenticated GET/POST /api/config on HTTP port 80.
-            Never use on an untrusted network. Wi-Fi passwords are allowed in this bench revision, but transmitted
-            over unencrypted HTTP and stored in ordinary NVS. Never enter
-            production credentials. WireGuard PRIVATE keys remain blocked.
-            Disable this for operational deployment.
+            Enables authenticated HTTP configuration on port 80. Wi-Fi and
+            WireGuard secrets use the reversible development vault; HTTP is
+            plaintext and the vault key is stored in ordinary NVS. Use test
+            credentials on isolated trusted networks only. No production
+            physical-extraction protection.
 
 endmenu
 
@@ -30,12 +30,11 @@ menu "ADSBin"
             Enable if the LED lights when the GPIO is driven LOW.
 
     config ADSBIN_AP_SSID
-        string "WiFi SoftAP SSID (ForeFlight link)"
+        string "WiFi setup AP SSID"
         default "ADSBin"
         help
             Name of the OPEN (no-password) WiFi network the on-board ESP32-C6
-            broadcasts. A tablet running ForeFlight joins this network and
-            receives GDL90 traffic over UDP :4000. Hard-set here per board.
+            broadcasts for receiver setup and local management.
 
     config ADSBIN_AP_CHANNEL
         int "WiFi SoftAP channel"
@@ -50,66 +49,7 @@ menu "ADSBin"
         default 4
         range 1 8
         help
-            How many devices may associate at once. Keep small: the link exists
-            to feed one or two tablets, not to be a general hotspot.
-
-    # ─────────────────────────────────────────────────────────────────────────
-    #  GPS (u-blox MAX-M10S) — OPTIONAL live ownship position + clock discipline
-    #
-    #  The whole GPS feature is gated on ADSBIN_GPS_UART_RX_GPIO: leave it at -1
-    #  (the default) and an un-wired board compiles and runs EXACTLY as today —
-    #  no GPS task, no UART installed, GDL90 ownship stays silent. Pins follow the
-    #  same "-1 disables" idiom as ADSBIN_STATUS_LED_GPIO. Defaults target free,
-    #  non-strapping GPIOs on the Waveshare ESP32-P4-WIFI6 (clear of the UART0
-    #  console, the C6 SDIO block GPIO14-19+54, and I2C GPIO7/8); verify against
-    #  your board's header before wiring and change them here if your pinout
-    #  differs — no code change is needed, only these defaults.
-    # ─────────────────────────────────────────────────────────────────────────
-    config ADSBIN_GPS_UART_RX_GPIO
-        int "GPS UART RX GPIO  (P4 RX <- module TX; -1 disables GPS entirely)"
-        default 20
-        help
-            P4 GPIO wired to the MAX-M10S TX pin (NMEA in). This is the PRIMARY
-            enable gate for the whole GPS feature: set it to -1 and the firmware
-            never installs the GPS UART, never parses NMEA, and never publishes an
-            ownship fix — the box behaves bit-for-bit as if GPS did not exist.
-            This is the ONLY wire strictly required for a live ownship position.
-
-    config ADSBIN_GPS_UART_TX_GPIO
-        int "GPS UART TX GPIO  (P4 TX -> module RX, UBX config; -1 = no config wire)"
-        default 21
-        help
-            P4 GPIO wired to the MAX-M10S RX pin. Used once at boot to send a
-            UBX-CFG-VALSET burst (enable the 1PPS timepulse, set a 1 Hz nav rate,
-            trim NMEA to GGA+RMC). Set to -1 to skip the config burst entirely; the
-            module then runs at its 9600 baud / 1 Hz factory defaults and ownship
-            still works — only the optional timepulse tuning is skipped.
-
-    config ADSBIN_GPS_PPS_GPIO
-        int "GPS PPS GPIO  (P4 <- module TIMEPULSE; -1 disables PPS discipline)"
-        default 22
-        help
-            P4 GPIO wired to the MAX-M10S TIMEPULSE (1PPS) pin. Drives the
-            hardware-captured clock-discipline layer (GPTimer + ETM + PCNT, zero
-            load on the Core-0 DSP path). Set to -1 to disable PPS: the clock ladder
-            then tops out at NMEA-fix timing, with no other effect. Must be an
-            ETM-capable GPIO.
-
-    config ADSBIN_GPS_UART_NUM
-        int "GPS UART controller number"
-        default 1
-        range 1 5
-        help
-            Which P4 UART controller serves the GPS. MUST NOT be the console UART
-            (UART0 carries the GDL90/debug output and the +INJECT reader). Defaults
-            to UART1, which is verified free in this firmware.
-
-    config ADSBIN_GPS_BAUD
-        int "GPS UART baud rate"
-        default 9600
-        help
-            Initial NMEA baud for the GPS UART. 9600 is the MAX-M10S factory
-            default and is used to configure the port before any UBX retune.
+            How many devices may associate for receiver setup and management.
 
 endmenu
 
@@ -117,23 +57,6 @@ menu "Remote ADS-B receiver (experimental)"
     config ADSBIN_REMOTE_ENABLE
         bool "Remote receiver: Wi-Fi STA and Beast TCP"
         default n
-    config ADSBIN_REMOTE_WIFI_SSID
-        string "Wi-Fi SSID"
-        default ""
-        depends on ADSBIN_REMOTE_ENABLE
-    config ADSBIN_REMOTE_WIFI_PASSWORD
-        string "Wi-Fi password (do not commit sdkconfig)"
-        default ""
-        depends on ADSBIN_REMOTE_ENABLE
-    config ADSBIN_REMOTE_HOST
-        string "Beast destination IPv4 (LAN test only)"
-        default "192.0.2.20"
-        depends on ADSBIN_REMOTE_ENABLE
-    config ADSBIN_REMOTE_PORT
-        int "Beast TCP port"
-        range 1 65535
-        default 30004
-        depends on ADSBIN_REMOTE_ENABLE
     config ADSBIN_REMOTE_QUEUE
         int "Frame queue depth"
         range 32 1024
@@ -168,29 +91,28 @@ endmenu
 menu "Remote WireGuard (experimental: P4 port required)"
     config ADSBIN_REMOTE_WIREGUARD
         bool "Enable experimental WireGuard"
-        depends on ADSBIN_REMOTE_ENABLE
+        depends on ADSBIN_REMOTE_ENABLE || ADSBIN_WEB_HTTP_CONFIG
         depends on !ADSBIN_REMOTE_ALLOW_UNENCRYPTED_LAN
+        select LWIP_SO_LINGER
+        # ESP-IDF 6.0.3 must keep esp_netif context separate from native lwIP state.
+        select ESP_NETIF_BRIDGE_EN
         default n
-    config ADSBIN_WG_PRIVATE_KEY
-        string "Client private key - local sdkconfig ONLY"
-        default ""
+    config ADSBIN_WG_REMOTE_WEB
+        bool "Experimental WireGuard remote web management"
         depends on ADSBIN_REMOTE_WIREGUARD
-    config ADSBIN_WG_PEER_PUBLIC_KEY
-        string "UDM-Pro peer public key"
-        default ""
-        depends on ADSBIN_REMOTE_WIREGUARD
-    config ADSBIN_WG_LOCAL_IP
-        string "Tunnel IPv4 /32"
-        default "192.0.2.20"
-        depends on ADSBIN_REMOTE_WIREGUARD
-    config ADSBIN_WG_ENDPOINT
-        string "WireGuard server DNS name or IPv4"
-        default ""
-        depends on ADSBIN_REMOTE_WIREGUARD
-    config ADSBIN_WG_PORT
-        int "WireGuard UDP server port"
-        range 1 65535
-        default 51820
-        depends on ADSBIN_REMOTE_WIREGUARD
+        default n
+        help
+            Requires a saved management IPv4 address. Keep disabled until
+            ingress and return-route isolation have been packet-tested.
 endmenu
 
+
+menu "Signed firmware maintenance (experimental)"
+    config ADSBIN_WEB_SIGNED_OTA
+        bool "Enable signed web OTA uploads"
+        depends on SECURE_SIGNED_ON_UPDATE && BOOTLOADER_APP_ROLLBACK_ENABLE
+        default n
+        help
+            Requires a locally provisioned signing trust root and matching rollback-capable bootloader.
+            No unsigned upload mode. Do not enable before bench validation.
+endmenu

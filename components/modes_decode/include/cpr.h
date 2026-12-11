@@ -66,7 +66,7 @@ int cpr_global_decode(const modes_cpr_frame_t *even, const modes_cpr_frame_t *od
 /**
  * @brief Local CPR: resolve a single frame relative to a known reference.
  *
- * Faster (single message) but requires a nearby reference lat/lon (ownship).
+ * Faster (single message) but requires a nearby reference lat/lon (receiver_ref).
  * @param frame    The airborne-position frame.
  * @param ref_lat  Reference latitude (degrees).
  * @param ref_lon  Reference longitude (degrees).

@@ -1,5 +1,11 @@
 # ESP32-P4 WireGuard integration — PR #2
 
+> **Historical engineering record.** This document describes
+> the initial ESP32-P4 WireGuard integration. Build instructions
+> and version references may describe an earlier development
+> environment. Use the current README and WireGuard validation
+> document for current build and acceptance procedures.
+
 Target: Waveshare ESP32-P4-WIFI6-DEV-KIT, hosted ESP32-C6 Wi-Fi STA,
 RTL-SDR Blog V3 at 1090 MHz. This is a **development-only** integration.
 
@@ -61,7 +67,7 @@ unattended deployment. Do not upload personalized `sdkconfig` or flash images.
 - [ ] UDM-Pro handshake confirmed with a dedicated peer and NTP clock
 - [ ] Verify Beast packets reach DietPi through the VPN
 - [ ] Verify **no plaintext TCP** when VPN is down or Wi-Fi changes
-- [ ] Verify behavior if remote Wi-Fi subnet overlaps home 198.51.100.0/24
+- [ ] Verify behavior if remote Wi-Fi subnet overlaps the destination LAN subnet
 - [ ] Verify peer lifetime/reconnect after extended outages without heap leaks
 - [ ] Test SSL/OTA recovery, watchdog, and power-cycle at the physical board
 

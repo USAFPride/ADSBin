@@ -17,6 +17,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <math.h>
+#include <fcntl.h>
 #include "adsbin_config.h"
 
 /* Accessed by the HTTP and Beast sender tasks, never the RF acquisition task. */
@@ -153,6 +154,43 @@ static size_t encode(const modes_frame_t *f, uint8_t *out, size_t cap)
     }
     return pos;
 }
+#ifdef CONFIG_ADSBIN_REMOTE_WIREGUARD
+/* Bound the connect wait so teardown can revoke the lease promptly. */
+static int vpn_connect(int fd, const struct sockaddr_in *target)
+{
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) return -1;
+    int rc = connect(fd, (const struct sockaddr *)target, sizeof(*target));
+    if (rc < 0 && errno == EINPROGRESS) {
+        fd_set writes, errors;
+        FD_ZERO(&writes); FD_SET(fd, &writes);
+        FD_ZERO(&errors); FD_SET(fd, &errors);
+        struct timeval timeout = {.tv_sec = 2};
+        rc = select(fd + 1, NULL, &writes, &errors, &timeout);
+        if (rc > 0) {
+            int error = 0;
+            socklen_t len = sizeof(error);
+            rc = getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &len);
+            if (rc == 0 && error) { errno = error; rc = -1; }
+        } else {
+            if (rc == 0) errno = ETIMEDOUT;
+            rc = -1;
+        }
+    }
+    if (rc == 0 && fcntl(fd, F_SETFL, flags) < 0) rc = -1;
+    return rc;
+}
+/* Do not release the interface while TCP can still reference it. SO_LINGER
+ * with zero timeout is required before connect to discard queued TCP data. */
+static void vpn_close(int fd)
+{
+    if (close(fd) != 0) {
+        ESP_LOGE(TAG, "VPN socket close failed; holding route lease until reboot");
+        for (;;) vTaskDelay(pdMS_TO_TICKS(5000));
+    }
+    remote_wireguard_release_route();
+}
+#endif
 static void sender(void *arg)
 {
     (void)arg;
@@ -224,15 +262,27 @@ static void sender(void *arg)
         (void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval));
         (void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count));
 #ifdef CONFIG_ADSBIN_REMOTE_WIREGUARD
-        /* Source-binding is a second guard against an unintended plaintext
-         * route if the remote Wi-Fi network overlaps the DietPi subnet.
-         * Field tests must still verify no outbound TCP packet leaks. */
-        struct sockaddr_in source = { .sin_family = AF_INET };
-        if (inet_pton(AF_INET, CONFIG_ADSBIN_WG_LOCAL_IP,
-                      &source.sin_addr) != 1 ||
-            bind(fd, (struct sockaddr *)&source, sizeof(source)) != 0) {
-            ESP_LOGW(TAG, "Could not bind TCP to tunnel source address");
+        char ifname[16]={0}, source_ip[16]={0};
+        if (!remote_wireguard_acquire_route(target.sin_addr.s_addr, ifname, source_ip)) {
             close(fd);
+            vTaskDelay(pdMS_TO_TICKS(2000));
+            continue;
+        }
+        struct ifreq iface = {0};
+        struct linger abortive = {.l_onoff = 1, .l_linger = 0};
+        struct sockaddr_in source = {.sin_family = AF_INET};
+        if (strlen(ifname) >= sizeof(iface.ifr_name)) {
+            vpn_close(fd);
+            continue;
+        }
+        memcpy(iface.ifr_name, ifname, strlen(ifname)+1);
+        if (setsockopt(fd, SOL_SOCKET, SO_LINGER, &abortive, sizeof(abortive)) != 0 ||
+            setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, &iface, sizeof(iface)) != 0 ||
+            inet_pton(AF_INET, source_ip, &source.sin_addr) != 1 ||
+            bind(fd, (struct sockaddr *)&source, sizeof(source)) != 0 ||
+            !remote_wireguard_peer_up()) {
+            ESP_LOGW(TAG, "VPN socket binding not available; refusing Beast connection");
+            vpn_close(fd);
             vTaskDelay(pdMS_TO_TICKS(2000));
             continue;
         }
@@ -241,10 +291,18 @@ static void sender(void *arg)
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
         __atomic_fetch_add(&s_attempts, 1, __ATOMIC_RELAXED);
+#ifdef CONFIG_ADSBIN_REMOTE_WIREGUARD
+        if (vpn_connect(fd, &target) != 0 || !remote_wireguard_peer_up()) {
+#else
         if (connect(fd, (struct sockaddr *)&target, sizeof(target)) != 0) {
+#endif
             s_last_socket_error = errno;
             __atomic_fetch_add(&s_failures, 1, __ATOMIC_RELAXED);
+#ifdef CONFIG_ADSBIN_REMOTE_WIREGUARD
+            vpn_close(fd);
+#else
             close(fd);
+#endif
             vTaskDelay(pdMS_TO_TICKS(2000));
             continue;
         }
@@ -284,7 +342,11 @@ static void sender(void *arg)
             s_last_send_uptime_s = (uint32_t)(esp_timer_get_time() / 1000000ULL);
         }
         s_connected = false;
+#ifdef CONFIG_ADSBIN_REMOTE_WIREGUARD
+        vpn_close(fd);
+#else
         close(fd);
+#endif
         vTaskDelay(pdMS_TO_TICKS(500));
 #endif
     }

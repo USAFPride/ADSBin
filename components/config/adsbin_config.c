@@ -60,16 +60,11 @@ static const char *TAG = "config";
  * shipped, a key string is part of the on-flash ABI and must never change.
  */
 #define KEY_TUNER_GAIN   "tuner_gain"   /**< int32  tenths of dB, or AUTO.       */
-#define KEY_BAND_MAP     "band_map"     /**< uint32 ::adsbin_band_t bitmask.     */
-#define KEY_ROLE_OVR     "role_ovr"     /**< uint8  single-dongle role override. */
 #define KEY_REF_VALID    "ref_valid"    /**< uint8  manual-ref present flag.      */
 #define KEY_REF_LAT      "ref_lat"      /**< blob   double latitude (WGS-84).    */
 #define KEY_REF_LON      "ref_lon"      /**< blob   double longitude (WGS-84).   */
-#define KEY_RANGE_M      "range_m"      /**< blob   float horizontal range cull. */
-#define KEY_ALT_FT       "alt_ft"       /**< int32  altitude cull, feet MSL.     */
 #define KEY_EXPIRY_S     "expiry_s"     /**< uint32 target expiry seconds.       */
 #define KEY_MAX_TGT      "max_tgt"      /**< uint32 traffic-table hard cap.      */
-#define KEY_SINK_MAP     "sink_map"     /**< uint32 ::adsbin_sink_t bitmask.     */
 
 /* ───────────────────────────────────────────────────────────────────────────
  *  Compiled defaults
@@ -97,22 +92,16 @@ static const char *TAG = "config";
 static const adsbin_config_t s_defaults = {
     /* ── Tuner / RF ───────────────────────────────────────────────────────── */
     .tuner_gain_tenth_db = ADSBIN_CFG_DEFAULT_GAIN_TENTHDB, /* 49.6 dB, AGC off. */
-    .band_map            = ADSBIN_BAND_1090,                /* 1090ES only (MVP).*/
-    .role_override       = 0,                               /* 0 => auto (count). */
 
-    /* ── Ownship manual reference ─────────────────────────────────────────── */
+    /* ── Receiver reference manual reference ─────────────────────────────────────────── */
     .ref_valid           = false,    /* No manual fix until the operator sets one.*/
     .ref_lat_deg         = 0.0,
     .ref_lon_deg         = 0.0,
 
-    /* ── Traffic culling filters ──────────────────────────────────────────── */
-    .range_filter_m      = ADSBIN_CFG_RANGE_DISABLED, /* No range cull by default.*/
-    .alt_filter_ft       = ADSBIN_CFG_ALT_DISABLED,   /* No altitude cull.        */
+    /* Traffic table limits. */
     .target_expiry_s     = DEFAULT_EXPIRY_S,
     .max_targets         = DEFAULT_MAX_TGT,
 
-    /* ── Output ───────────────────────────────────────────────────────────── */
-    .sink_map            = (ADSBIN_SINK_DEBUG | ADSBIN_SINK_GDL90 | ADSBIN_SINK_WIFI), /* MVP sinks + WiFi/UDP GDL90 for ForeFlight out of the box. */
 };
 
 /* ───────────────────────────────────────────────────────────────────────────
@@ -177,8 +166,7 @@ static bool coords_in_range(double lat, double lon)
  *
  * Used by config_set() so a single bad field rejects the entire replacement
  * rather than silently storing nonsense. Only fields with a meaningful domain
- * are checked; free bitmasks (band/sink) accept any value because unknown bits
- * are simply ignored by their consumers.
+ * are checked.
  *
  * @return ESP_OK if every field is acceptable, ESP_ERR_INVALID_ARG otherwise.
  */
@@ -192,16 +180,6 @@ static esp_err_t validate_cfg(const adsbin_config_t *c)
 
     /* A claimed manual reference must carry coordinates that are actually sane. */
     if (c->ref_valid && !coords_in_range(c->ref_lat_deg, c->ref_lon_deg)) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    /* Range cull is a distance: finite and non-negative (0 means "disabled").  */
-    if (!isfinite(c->range_filter_m) || c->range_filter_m < 0.0f) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    /* Altitude cull is feet MSL: non-negative (0 means "disabled").           */
-    if (c->alt_filter_ft < 0) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -238,25 +216,13 @@ static esp_err_t load_from_nvs(adsbin_config_t *dst)
     err = nvs_get_i32(s_nvs, KEY_TUNER_GAIN, &dst->tuner_gain_tenth_db);
     if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) return err;
 
-    err = nvs_get_u32(s_nvs, KEY_BAND_MAP, &dst->band_map);
-    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) return err;
-
-    /* Single-dongle role override (uint8). Missing key keeps the default (0=auto),
-     * so a box that never set it behaves exactly as before this field existed. */
-    err = nvs_get_u8(s_nvs, KEY_ROLE_OVR, &dst->role_override);
-    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) return err;
-
-    err = nvs_get_i32(s_nvs, KEY_ALT_FT, &dst->alt_filter_ft);
-    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) return err;
-
     err = nvs_get_u32(s_nvs, KEY_EXPIRY_S, &dst->target_expiry_s);
     if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) return err;
 
     err = nvs_get_u32(s_nvs, KEY_MAX_TGT, &dst->max_targets);
     if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) return err;
 
-    err = nvs_get_u32(s_nvs, KEY_SINK_MAP, &dst->sink_map);
-    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) return err;
+    /* Unknown retired keys are intentionally ignored for downgrade compatibility. */
 
     /* ── ref_valid: stored as a u8 boolean (NVS has no native bool). ──────── */
     {
@@ -276,11 +242,6 @@ static esp_err_t load_from_nvs(adsbin_config_t *dst)
 
     blob_len = sizeof(dst->ref_lon_deg);
     err = nvs_get_blob(s_nvs, KEY_REF_LON, &dst->ref_lon_deg, &blob_len);
-    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) return err;
-
-    /* ── range_filter_m: binary-exact float via blob. ─────────────────────── */
-    blob_len = sizeof(dst->range_filter_m);
-    err = nvs_get_blob(s_nvs, KEY_RANGE_M, &dst->range_filter_m, &blob_len);
     if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) return err;
 
     return ESP_OK;
@@ -303,22 +264,10 @@ static esp_err_t store_to_nvs(const adsbin_config_t *src)
     err = nvs_set_i32(s_nvs, KEY_TUNER_GAIN, src->tuner_gain_tenth_db);
     if (err != ESP_OK) return err;
 
-    err = nvs_set_u32(s_nvs, KEY_BAND_MAP, src->band_map);
-    if (err != ESP_OK) return err;
-
-    err = nvs_set_u8(s_nvs, KEY_ROLE_OVR, src->role_override);
-    if (err != ESP_OK) return err;
-
-    err = nvs_set_i32(s_nvs, KEY_ALT_FT, src->alt_filter_ft);
-    if (err != ESP_OK) return err;
-
     err = nvs_set_u32(s_nvs, KEY_EXPIRY_S, src->target_expiry_s);
     if (err != ESP_OK) return err;
 
     err = nvs_set_u32(s_nvs, KEY_MAX_TGT, src->max_targets);
-    if (err != ESP_OK) return err;
-
-    err = nvs_set_u32(s_nvs, KEY_SINK_MAP, src->sink_map);
     if (err != ESP_OK) return err;
 
     /* Boolean flag as a u8. */
@@ -332,10 +281,6 @@ static esp_err_t store_to_nvs(const adsbin_config_t *src)
 
     err = nvs_set_blob(s_nvs, KEY_REF_LON, &src->ref_lon_deg,
                        sizeof(src->ref_lon_deg));
-    if (err != ESP_OK) return err;
-
-    err = nvs_set_blob(s_nvs, KEY_RANGE_M, &src->range_filter_m,
-                       sizeof(src->range_filter_m));
     if (err != ESP_OK) return err;
 
     return ESP_OK;
@@ -411,10 +356,8 @@ esp_err_t config_init(void)
     }
 
     s_inited = true;
-    ESP_LOGI(TAG, "loaded config (gain=%ld tenth-dB, bands=0x%02lx, sinks=0x%02lx)",
-             (long)s_cfg.tuner_gain_tenth_db,
-             (unsigned long)s_cfg.band_map,
-             (unsigned long)s_cfg.sink_map);
+    ESP_LOGI(TAG, "loaded config (gain=%ld tenth-dB)",
+             (long)s_cfg.tuner_gain_tenth_db);
     return ESP_OK;
 }
 
@@ -532,65 +475,6 @@ esp_err_t config_set_tuner_gain(int32_t gain_tenth_db)
     return ESP_OK;
 }
 
-uint32_t config_get_band_map(void)
-{
-    cfg_lock();
-    uint32_t v = s_cfg.band_map;
-    cfg_unlock();
-    return v;
-}
-
-esp_err_t config_set_band_map(uint32_t band_map)
-{
-    /*
-     * Band map is a free bitmask: consumers intersect it with detected hardware
-     * and ignore unknown bits (header §"Auto-tier hook"), so any value is
-     * storable. No range check needed.
-     */
-    cfg_lock();
-    s_cfg.band_map = band_map;
-    cfg_unlock();
-    return ESP_OK;
-}
-
-uint8_t config_get_role_override(void)
-{
-    cfg_lock();
-    uint8_t v = s_cfg.role_override;
-    cfg_unlock();
-    return v;
-}
-
-esp_err_t config_set_role_override(uint8_t role)
-{
-    /* Only the three defined roles are accepted (0 auto, 1 1090, 2 978); anything
-     * else is rejected so a typo cannot wedge a dongle into an undefined band. */
-    if (role > 2) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    cfg_lock();
-    s_cfg.role_override = role;
-    cfg_unlock();
-    return ESP_OK;
-}
-
-uint32_t config_get_sink_map(void)
-{
-    cfg_lock();
-    uint32_t v = s_cfg.sink_map;
-    cfg_unlock();
-    return v;
-}
-
-esp_err_t config_set_sink_map(uint32_t sink_map)
-{
-    /* Sink map is likewise a free bitmask; unknown bits are simply not honoured. */
-    cfg_lock();
-    s_cfg.sink_map = sink_map;
-    cfg_unlock();
-    return ESP_OK;
-}
-
 bool config_get_ref_position(double *out_lat, double *out_lon)
 {
     /*
@@ -628,48 +512,6 @@ esp_err_t config_set_ref_position(double lat, double lon, bool valid)
     /* On clear we leave the stale coordinates in place; ref_valid==false makes
      * them invisible to every reader, and not zeroing them keeps the last fix
      * recoverable if the operator simply re-enables the reference. */
-    cfg_unlock();
-    return ESP_OK;
-}
-
-float config_get_range_filter_m(void)
-{
-    cfg_lock();
-    float v = s_cfg.range_filter_m;
-    cfg_unlock();
-    return v;
-}
-
-esp_err_t config_set_range_filter_m(float range_m)
-{
-    /* Distance must be finite and non-negative; 0 is the documented "disabled". */
-    if (!isfinite(range_m) || range_m < 0.0f) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    cfg_lock();
-    s_cfg.range_filter_m = range_m;
-    cfg_unlock();
-    return ESP_OK;
-}
-
-int32_t config_get_alt_filter_ft(void)
-{
-    cfg_lock();
-    int32_t v = s_cfg.alt_filter_ft;
-    cfg_unlock();
-    return v;
-}
-
-esp_err_t config_set_alt_filter_ft(int32_t alt_ft)
-{
-    /* Altitude cull is feet MSL; non-negative, with 0 meaning "disabled". */
-    if (alt_ft < 0) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    cfg_lock();
-    s_cfg.alt_filter_ft = alt_ft;
     cfg_unlock();
     return ESP_OK;
 }

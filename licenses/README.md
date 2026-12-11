@@ -1,28 +1,52 @@
 # Upstream license texts
 
-This directory holds the **verbatim** license file of every piece of third-party
-code incorporated into ADSBin, one file per dependency
-(e.g. `dump1090-antirez-LICENSE.txt`, `librtlsdr-LICENSE.txt`).
+This directory preserves third-party license and notice texts
+associated with ADSBin.
 
-Currently present (the only genuinely-borrowed permissive sources):
+The project license is maintained separately in `../LICENSE.md`.
 
-- `dump1090-antirez-LICENSE.txt` — **BSD-3-Clause** (antirez dump1090). The firmware
-  *adapts* its envelope/preamble/PPM DSP, the 24-bit Mode-S CRC, the DF17/18 parity→ICAO
-  recovery, and the CPR decoder structure; the BSD notice is preserved in the source headers.
-- `pyserial-LICENSE.txt` — **BSD-3-Clause** (pyserial). A non-vendored runtime dependency
-  of the host bench harness (`tools/bench/cdc_link.py`); recorded for attribution.
+## Existing source and host attribution
 
-Everything else in the tree is clean-roomed from a public spec/datasheet (RTL2832U,
-R820T2, GDL90), wholly original (config, ownship), or a non-vendored ESP-IDF (Apache-2.0)
-toolchain dependency — see `THIRD_PARTY.md` for the full ledger.
+- `dump1090-antirez-LICENSE.txt`: BSD-3-Clause attribution
+  for the adapted demodulation and Mode S / CPR algorithms.
+- `pyserial-LICENSE.txt`: BSD-3-Clause attribution for
+  the host serial diagnostics dependency.
 
-Before any further external code lands in the tree, follow the procedure in
-[`THIRD_PARTY.md`](../THIRD_PARTY.md):
+## Managed firmware dependencies
 
-1. Drop the upstream license here as `licenses/<name>-LICENSE.txt`.
-2. Preserve the upstream copyright/attribution notices in the borrowed source.
-3. Add/flip the matching row in `THIRD_PARTY.md` to the verified license + status.
+The following license files were collected byte-for-byte
+from the locally installed ESP-IDF managed components.
 
-See the **license-compatibility warning** at the top of `THIRD_PARTY.md` — the
-PolyForm-Noncommercial vs GPLv3 question must be resolved before any copyleft
-ADS-B code is incorporated into a distributed build.
+| License file | Installed source |
+|---|---|
+| [esphome__libsodium-LICENSE.txt](esphome__libsodium-LICENSE.txt) | `managed_components/esphome__libsodium/LICENSE` |
+| [esphome__wireguard-LICENSE.txt](esphome__wireguard-LICENSE.txt) | `managed_components/esphome__wireguard/LICENSE` |
+| [espressif__cjson-LICENSE.txt](espressif__cjson-LICENSE.txt) | `managed_components/espressif__cjson/LICENSE` |
+| [espressif__eppp_link-LICENSE.txt](espressif__eppp_link-LICENSE.txt) | `managed_components/espressif__eppp_link/LICENSE` |
+| [espressif__esp_hosted-LICENSE.txt](espressif__esp_hosted-LICENSE.txt) | `managed_components/espressif__esp_hosted/LICENSE` |
+| [espressif__esp_serial_slave_link-LICENSE.txt](espressif__esp_serial_slave_link-LICENSE.txt) | `managed_components/espressif__esp_serial_slave_link/LICENSE` |
+| [espressif__esp_wifi_remote-LICENSE.txt](espressif__esp_wifi_remote-LICENSE.txt) | `managed_components/espressif__esp_wifi_remote/LICENSE` |
+| [espressif__usb-LICENSE.txt](espressif__usb-LICENSE.txt) | `managed_components/espressif__usb/LICENSE` |
+| [libsodium-upstream-LICENSE.txt](libsodium-upstream-LICENSE.txt) | `managed_components/esphome__libsodium/libsodium/LICENSE` |
+| [cjson-upstream-LICENSE.txt](cjson-upstream-LICENSE.txt) | `managed_components/espressif__cjson/cJSON/LICENSE` |
+| [cjson-unity-tests-LICENSE.txt](cjson-unity-tests-LICENSE.txt) | `managed_components/espressif__cjson/cJSON/tests/unity/docs/license.txt` |
+| [esp-hosted-protobuf-c-LICENSE.txt](esp-hosted-protobuf-c-LICENSE.txt) | `managed_components/espressif__esp_hosted/common/protobuf-c/LICENSE` |
+| [esp-hosted-slave-protobuf-c-LICENSE.txt](esp-hosted-slave-protobuf-c-LICENSE.txt) | `managed_components/espressif__esp_hosted/slave/main/common/protobuf-c/LICENSE` |
+| [Apache-2.0-LICENSE.txt](Apache-2.0-LICENSE.txt) | `managed_components/espressif__usb/LICENSE` |
+
+
+The generic Apache-2.0 text is also provided for components
+that declare Apache-2.0 without shipping a standalone copy.
+
+Nested license files are retained even when a nested test
+component or slave-side source may not be linked into the
+ADSBin firmware.
+
+This directory is a collected license inventory, not a
+complete firmware distribution compliance determination.
+
+See [THIRD_PARTY.md](../THIRD_PARTY.md) for the dependency
+ledger, provenance records and outstanding release review.
+
+Do not remove applicable upstream notices or replace their
+licenses with the ADSBin project license.
