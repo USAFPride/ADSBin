@@ -1,7 +1,7 @@
 name: ESP32-P4 remote receiver build
 on:
   push:
-    branches: [feature/wireguard-activation, refactor/remove-legacy-functionality]
+    branches: [main]
   pull_request:
     branches: [main]
     paths:
