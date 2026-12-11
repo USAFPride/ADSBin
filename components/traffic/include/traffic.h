@@ -5,7 +5,7 @@
  * @details
  *   Maintains the set of currently-tracked aircraft, keyed by 24-bit ICAO. It
  *   merges decoded ::adsb_msg_t updates into per-target ::traffic_target_t
- *   records, ages out stale targets, applies range/altitude/sanity culling, and
+ *   records, ages out stale targets, rejects invalid geographic positions, and
  *   serves consistent snapshots to the output sinks.
  *
  *   Positions arrive ALREADY RESOLVED (modes_decode owns CPR), so traffic stores
@@ -32,7 +32,7 @@
 #include <stdbool.h>
 #include "esp_err.h"
 #include "adsbin_types.h"   /* adsb_msg_t, traffic_target_t, traffic_snapshot_t */
-#include "ownship.h"        /* ownship_ref_t */
+#include "receiver_ref.h"        /* receiver_ref_t */
 
 #ifdef __cplusplus
 extern "C" {
@@ -49,10 +49,6 @@ typedef struct {
                                         Default 60000.                          */
     uint32_t position_stale_ms;    /**< Clear position (keep target) if the fix
                                         is older than this. Default 30000.      */
-    bool     enable_range_filter;  /**< Requires a valid ownship ref. Default off.*/
-    float    max_range_nm;         /**< Cull beyond this when range filter on.   */
-    bool     enable_altitude_filter;
-    int32_t  max_altitude_ft;      /**< Cull above this. Default 60000.          */
     bool     enable_sanity_filter; /**< Reject impossible lat/lon. Default on.   */
 } traffic_config_t;
 
@@ -61,8 +57,6 @@ typedef enum {
     TRAFFIC_INGEST_NEW = 0,          /**< Created a new target.                  */
     TRAFFIC_INGEST_UPDATED,          /**< Merged into an existing target.        */
     TRAFFIC_INGEST_POSITION_FIX,     /**< Merge produced a newly-valid position. */
-    TRAFFIC_INGEST_FILTERED_RANGE,   /**< Dropped by range filter.               */
-    TRAFFIC_INGEST_FILTERED_ALT,     /**< Dropped by altitude filter.            */
     TRAFFIC_INGEST_FILTERED_SANITY,  /**< Dropped by sanity check.               */
     TRAFFIC_INGEST_FULL_EVICTED,     /**< Table full; an old target was evicted. */
 } traffic_ingest_result_t;
@@ -73,8 +67,6 @@ typedef struct {
     uint64_t total_new;
     uint64_t total_updated;
     uint64_t total_position_fixes;
-    uint64_t filtered_range;
-    uint64_t filtered_altitude;
     uint64_t filtered_sanity;
     uint64_t total_expired;
     uint16_t peak_live_count;
@@ -114,9 +106,9 @@ esp_err_t traffic_deinit(traffic_handle_t handle);
 esp_err_t traffic_ingest(traffic_handle_t handle, const adsb_msg_t *msg,
                          traffic_ingest_result_t *out_result);
 
-/** @brief Set the ownship reference for range cull + relative geometry.
- *  @param ref NULL or !valid => disable range filtering (global-CPR fallback). */
-esp_err_t traffic_set_ownship(traffic_handle_t handle, const ownship_ref_t *ref);
+/** @brief Set the receiver reference for relative geometry.
+ *  @param ref NULL or !valid disables relative geometry. */
+esp_err_t traffic_set_receiver_ref(traffic_handle_t handle, const receiver_ref_t *ref);
 
 /**
  * @brief Age the table: drop targets unheard past expiry, demote stale fixes.

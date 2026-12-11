@@ -13,7 +13,9 @@
 #include <stdio.h>
 #include <stdbool.h>
 
+#if defined(CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE)
 static const char *TAG="web_ota";
+#endif
 #if defined(CONFIG_ADSBIN_WEB_SIGNED_OTA) && defined(CONFIG_SECURE_SIGNED_ON_UPDATE) && defined(CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE)
 #define OTA_ENABLED 1
 #else

@@ -30,8 +30,8 @@ class TestCprNl(unittest.TestCase):
     def test_known_transition_values(self):
         # Published NL table spot-checks (NZ=15, the standard mode-s.org / DO-260B
         # latitude->NL table). NL steps down by one as latitude crosses each
-        # boundary; these are well-known reference points, the 53.0->36 one
-        # being the latitude of the canonical worked CPR example.
+        # boundary; these are independent latitude-zone reference points.
+        # No captured aircraft positions are required.
         cases = [
             (10.0, 59),
             (20.0, 56),
@@ -59,10 +59,10 @@ class TestCprNl(unittest.TestCase):
 
 
 class TestCorpusIntegrity(unittest.TestCase):
-    """The canned frames must be genuine, CRC-valid Mode-S frames."""
+    """Synthetic fixtures must be CRC-valid Mode-S frames."""
 
     def test_all_corpus_frames_have_zero_syndrome(self):
-        # A real frame's appended 24-bit parity makes the CRC remainder vanish.
+        # A valid frame's appended parity makes the CRC remainder vanish.
         # If any of these is nonzero, the corpus itself is corrupt and every CPR
         # result derived from it would be meaningless.
         for hexstr in (cm.AIRBORNE_EVEN_HEX, cm.AIRBORNE_ODD_HEX, cm.IDENT_HEX):
@@ -79,7 +79,7 @@ class TestCorpusIntegrity(unittest.TestCase):
 
 
 class TestGlobalDecode(unittest.TestCase):
-    """Global even/odd pairing against the canonical corpus pair."""
+    """Global even/odd pairing against synthetic ground truth."""
 
     def setUp(self):
         # Parse the corpus pair once for all global-decode tests.
@@ -93,8 +93,8 @@ class TestGlobalDecode(unittest.TestCase):
         self.assertTrue(self.odd["odd"])
 
     def test_global_against_ground_truth(self):
-        # Anchoring on the EVEN frame is the published worked example; the result
-        # must match the textbook lat/lon to sub-meter precision.
+        # Anchoring on the EVEN frame must reproduce the synthetic position.
+        # The even-anchor position is exactly representable.
         result = cpr_ref.cpr_global_decode(self.even, self.odd, latest_is_odd=False)
         self.assertIsNotNone(result)
         lat, lon = result

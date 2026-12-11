@@ -24,7 +24,7 @@
 #include "wifi_station.h"
 #include "remote_beast.h"
 #include "remote_wireguard.h"
-#include "ownship.h"
+#include "receiver_ref.h"
 #include "nvs.h"
 #include <errno.h>
 
@@ -401,7 +401,7 @@ static esp_err_t aircraft_get(httpd_req_t *req)
 }
 
 
-/* Antenna elevation is separate from the existing persistent ownship lat/lon,
+/* Antenna elevation is separate from the existing persistent receiver_ref lat/lon,
  * retaining compatibility with the validated config schema. Web management
  * keeps antenna settings independent of MLAT timestamp control. */
 #define ANTENNA_NVS_NAMESPACE "web_cfg"
@@ -421,21 +421,21 @@ static bool antenna_elevation_get(float *out_m)
 }
 static void antenna_update_reference_altitude(void)
 {
-    ownship_ref_t ref={0};
+    receiver_ref_t ref={0};
     float alt=0;
-    if(ownship_get(&ref)!=ESP_OK || !ref.valid || ref.source!=OWNSHIP_SOURCE_MANUAL ||
+    if(receiver_ref_get(&ref)!=ESP_OK || !ref.valid ||
        !antenna_elevation_get(&alt))return;
     ref.altitude_m=alt;
     ref.updated_us=esp_timer_get_time();
-    if(ownship_update(&ref)==ESP_OK && s_traffic)
-        (void)traffic_set_ownship(s_traffic,&ref);
+    if(receiver_ref_update(&ref)==ESP_OK && s_traffic)
+        (void)traffic_set_receiver_ref(s_traffic,&ref);
 }
 // Read-only map origin; never expose antenna elevation, settings or MLAT status.
 static esp_err_t map_receiver_get(httpd_req_t *req)
 {
     if(!web_auth_public_read(req))return ESP_OK;
-    ownship_ref_t ref={0};
-    (void)ownship_get(&ref);
+    receiver_ref_t ref={0};
+    (void)receiver_ref_get(&ref);
     cJSON *root=cJSON_CreateObject();
     if(!root)return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"Out of memory");
     cJSON_AddBoolToObject(root,"position_valid",ref.valid);
@@ -456,8 +456,8 @@ static esp_err_t map_receiver_get(httpd_req_t *req)
 static esp_err_t antenna_get(httpd_req_t *req)
 {
     if(!web_auth_require(req))return ESP_OK;
-    ownship_ref_t ref={0};
-    (void)ownship_get(&ref);
+    receiver_ref_t ref={0};
+    (void)receiver_ref_get(&ref);
     float alt=0;
     bool has_alt=antenna_elevation_get(&alt);
     cJSON *root=cJSON_CreateObject();
@@ -529,7 +529,7 @@ static esp_err_t antenna_post(httpd_req_t *req)
         nvs_close(n);
     }
     if(err!=ESP_OK)return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"Elevation save failed");
-    err=ownship_set_manual(latitude,longitude,true);
+    err=receiver_ref_set_manual(latitude,longitude,true);
     if(err!=ESP_OK)return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"Reference save failed");
     antenna_update_reference_altitude();
     remote_beast_reload_policy();
@@ -580,7 +580,7 @@ esp_err_t web_ui_start(size_t (*aircraft_count)(void), traffic_handle_t traffic)
     antenna_update_reference_altitude();
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.stack_size = 12288;
-    /* traffic_iterate/traffic_set_ownship are Core-1-only by contract. */
+    /* traffic_iterate/traffic_set_receiver_ref are Core-1-only by contract. */
     config.core_id = 1;
     config.max_uri_handlers = 28;
     config.recv_wait_timeout = 5;

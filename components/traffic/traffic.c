@@ -53,7 +53,6 @@
 #define TRAFFIC_DEFAULT_MAX_TARGETS        256u
 #define TRAFFIC_DEFAULT_EXPIRY_MS          60000u
 #define TRAFFIC_DEFAULT_POSITION_STALE_MS  30000u
-#define TRAFFIC_DEFAULT_MAX_ALTITUDE_FT    60000
 
 /* Microseconds-per-millisecond — the only unit conversion in the file, used to
  * promote the human-friendly *_ms config knobs into the int64 µs time base that
@@ -98,7 +97,7 @@ struct traffic_mgr_s {
     uint16_t          capacity;     /**< == cfg.max_targets; cached for clarity.  */
     uint16_t          live_count;   /**< Number of currently-occupied slots.      */
 
-    ownship_ref_t     ownship;      /**< Last reference installed; .valid gates it.*/
+    receiver_ref_t     receiver_ref;      /**< Last reference installed; .valid gates it.*/
 
     traffic_stats_t   stats;        /**< Cumulative counters (survive clear()).   */
 };
@@ -158,20 +157,20 @@ static bool traffic_position_is_sane(double lat_deg, double lon_deg)
 }
 
 /**
- * @brief Great-circle distance ownship→target in nautical miles (haversine).
+ * @brief Great-circle distance receiver_ref→target in nautical miles (haversine).
  *
  * @details
  *   Haversine is numerically stable for the short-to-medium ranges an ADS-B
  *   receiver actually sees and is cheap enough to run under the lock. We use the
- *   instance's stored ownship reference, NOT the global ownship service, because
- *   traffic owns its own reference snapshot (see traffic_set_ownship) and must
+ *   instance's stored receiver_ref reference, NOT the global receiver_ref service, because
+ *   traffic owns its own reference snapshot (see traffic_set_receiver_ref) and must
  *   never reach across to a singleton from inside its own critical section.
  */
-static float traffic_range_nm(const ownship_ref_t *ref,
+static float traffic_range_nm(const receiver_ref_t *ref,
                               double tgt_lat_deg, double tgt_lon_deg)
 {
     // Promote everything to radians once; the formula is symmetric in the two
-    // points so naming is "1" = ownship, "2" = target.
+    // points so naming is "1" = receiver_ref, "2" = target.
     const double lat1 = traffic_deg2rad(ref->lat_deg);
     const double lat2 = traffic_deg2rad(tgt_lat_deg);
     const double dlat = lat2 - lat1;
@@ -192,14 +191,13 @@ static float traffic_range_nm(const ownship_ref_t *ref,
 }
 
 /**
- * @brief Initial true bearing ownship→target, degrees in [0,360).
+ * @brief Initial true bearing receiver_ref→target, degrees in [0,360).
  *
  * @details
  *   Standard forward-azimuth of a great circle. Normalised to a compass heading
- *   so the sinks can feed it straight into a GDL90 traffic report or a heads-up
- *   bearing without further wrapping.
+ *   for receiver-relative geometry and dashboard presentation.
  */
-static float traffic_bearing_deg(const ownship_ref_t *ref,
+static float traffic_bearing_deg(const receiver_ref_t *ref,
                                  double tgt_lat_deg, double tgt_lon_deg)
 {
     const double lat1 = traffic_deg2rad(ref->lat_deg);
@@ -220,11 +218,11 @@ static float traffic_bearing_deg(const ownship_ref_t *ref,
 }
 
 /**
- * @brief (Re)compute a target's ownship-relative geometry in place.
+ * @brief (Re)compute a target's receiver_ref-relative geometry in place.
  *
  * @details
  *   Called after any mutation that could change either endpoint — a position
- *   merge or a new ownship reference. If we have a valid reference AND the
+ *   merge or a new receiver_ref reference. If we have a valid reference AND the
  *   target currently holds a valid position we fill range/bearing and set the
  *   @c has_relative guard; otherwise we clear the guard so stale geometry can
  *   never leak into a snapshot.
@@ -232,9 +230,9 @@ static float traffic_bearing_deg(const ownship_ref_t *ref,
 static void traffic_update_relative(const traffic_mgr_s *m, traffic_target_t *t)
 {
     // Both endpoints must be known, else relative geometry is undefined.
-    if (m->ownship.valid && t->position_valid) {
-        t->range_nm     = traffic_range_nm(&m->ownship, t->lat_deg, t->lon_deg);
-        t->bearing_deg  = traffic_bearing_deg(&m->ownship, t->lat_deg, t->lon_deg);
+    if (m->receiver_ref.valid && t->position_valid) {
+        t->range_nm     = traffic_range_nm(&m->receiver_ref, t->lat_deg, t->lon_deg);
+        t->bearing_deg  = traffic_bearing_deg(&m->receiver_ref, t->lat_deg, t->lon_deg);
         t->has_relative = true;
     } else {
         // Drop the guard (and zero the values, so a stale snapshot can't show a
@@ -403,9 +401,9 @@ static void traffic_merge_msg(traffic_mgr_s *m, traffic_target_t *t,
         t->has_vertical_rate = true;
     }
 
-    // Any merge can move the target or arrive after an ownship change, so refresh
+    // Any merge can move the target or arrive after an receiver_ref change, so refresh
     // relative geometry once at the end rather than inside the position branch
-    // (cheap, and keeps "has position + has ownship ⇒ has relative" airtight).
+    // (cheap, and keeps "has position + has receiver_ref ⇒ has relative" airtight).
     traffic_update_relative(m, t);
 }
 
@@ -424,10 +422,6 @@ void traffic_config_default(traffic_config_t *out_cfg)
     out_cfg->max_targets             = TRAFFIC_DEFAULT_MAX_TARGETS;
     out_cfg->expiry_ms               = TRAFFIC_DEFAULT_EXPIRY_MS;
     out_cfg->position_stale_ms       = TRAFFIC_DEFAULT_POSITION_STALE_MS;
-    out_cfg->enable_range_filter     = false;   // needs an ownship ref → off
-    out_cfg->max_range_nm            = 0.0f;     // unused while filter is off
-    out_cfg->enable_altitude_filter  = false;
-    out_cfg->max_altitude_ft         = TRAFFIC_DEFAULT_MAX_ALTITUDE_FT;
     out_cfg->enable_sanity_filter    = true;     // on by default
 }
 
@@ -480,8 +474,8 @@ esp_err_t traffic_init(const traffic_config_t *cfg, traffic_handle_t *out_handle
         return ESP_ERR_NO_MEM;
     }
 
-    // ownship starts invalid (calloc already zeroed it → .valid == false), so
-    // range filtering and relative geometry stay disabled until set explicitly.
+    // receiver_ref starts invalid (calloc already zeroed it → .valid == false), so
+    // receiver-relative geometry remains unavailable until configured.
 
     *out_handle = m;
     return ESP_OK;
@@ -527,13 +521,6 @@ esp_err_t traffic_ingest(traffic_handle_t handle, const adsb_msg_t *msg,
     // same normalised address (the top byte must be zero per the ABI).
     const uint32_t icao = adsb_icao_get(msg);
 
-    // ── Pre-lock cull evaluation that does NOT need table state. The sanity and
-    //    altitude filters depend only on the message; the range filter needs the
-    //    ownship ref which lives under the lock, so it is evaluated there.     ─
-    //
-    //  We still take the lock to bump the cumulative counters atomically even on
-    //  a filtered message, because traffic_get_stats reads them under the lock.
-
     xSemaphoreTake(handle->lock, portMAX_DELAY);
 
     // Count the ingest attempt regardless of outcome.
@@ -548,31 +535,6 @@ esp_err_t traffic_ingest(traffic_handle_t handle, const adsb_msg_t *msg,
         xSemaphoreGive(handle->lock);
         if (out_result) { *out_result = TRAFFIC_INGEST_FILTERED_SANITY; }
         return ESP_OK;
-    }
-
-    // ── ALTITUDE filter: cull targets reporting above the ceiling. Again, only
-    //    applies to frames that carry an altitude.                            ─
-    if (handle->cfg.enable_altitude_filter && msg->has_altitude &&
-        msg->altitude_ft > handle->cfg.max_altitude_ft) {
-        handle->stats.filtered_altitude++;
-        xSemaphoreGive(handle->lock);
-        if (out_result) { *out_result = TRAFFIC_INGEST_FILTERED_ALT; }
-        return ESP_OK;
-    }
-
-    // ── RANGE filter: cull targets beyond max_range_nm. Requires a valid
-    //    ownship reference AND a position in this frame; with no reference the
-    //    filter is a no-op (global-CPR fallback, per the header contract).    ─
-    if (handle->cfg.enable_range_filter && handle->ownship.valid &&
-        msg->has_position) {
-        const float range = traffic_range_nm(&handle->ownship,
-                                             msg->lat_deg, msg->lon_deg);
-        if (range > handle->cfg.max_range_nm) {
-            handle->stats.filtered_range++;
-            xSemaphoreGive(handle->lock);
-            if (out_result) { *out_result = TRAFFIC_INGEST_FILTERED_RANGE; }
-            return ESP_OK;
-        }
     }
 
     // ── Locate or create the target. ──
@@ -657,7 +619,7 @@ esp_err_t traffic_ingest(traffic_handle_t handle, const adsb_msg_t *msg,
     return ESP_OK;
 }
 
-esp_err_t traffic_set_ownship(traffic_handle_t handle, const ownship_ref_t *ref)
+esp_err_t traffic_set_receiver_ref(traffic_handle_t handle, const receiver_ref_t *ref)
 {
     if (handle == NULL) {
         return ESP_ERR_INVALID_ARG;
@@ -665,20 +627,19 @@ esp_err_t traffic_set_ownship(traffic_handle_t handle, const ownship_ref_t *ref)
 
     xSemaphoreTake(handle->lock, portMAX_DELAY);
 
-    // A NULL or !valid reference disables range filtering and relative geometry
+    // A NULL or !valid reference disables receiver-relative geometry
     // (header: "NULL or !valid => disable"). We store an explicitly-invalid
     // reference in that case so downstream checks uniformly test .valid.
     if (ref == NULL || !ref->valid) {
-        memset(&handle->ownship, 0, sizeof(handle->ownship));
-        handle->ownship.valid  = false;
-        handle->ownship.source = OWNSHIP_SOURCE_NONE;
+        memset(&handle->receiver_ref, 0, sizeof(handle->receiver_ref));
+        handle->receiver_ref.valid  = false;
     } else {
-        handle->ownship = *ref;   // value snapshot; we never hold the pointer
+        handle->receiver_ref = *ref;   // value snapshot; we never hold the pointer
     }
 
     // The reference moved, so every positioned target's relative geometry must
     // be recomputed. This is the one O(N) pass under the lock, but it only runs
-    // on an explicit ownship change (rare), not on the per-message hot path.
+    // on an explicit receiver_ref change (rare), not on the per-message hot path.
     for (uint16_t i = 0; i < handle->capacity; ++i) {
         if (handle->slots[i].occupied) {
             traffic_update_relative(handle, &handle->slots[i].target);

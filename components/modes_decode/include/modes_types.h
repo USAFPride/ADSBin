@@ -24,7 +24,7 @@ typedef struct {
                                         for a global pair (default 10 s per
                                         dump1090, in microseconds).             */
     bool     enable_local_cpr;     /**< Allow single-message local decode when a
-                                        valid ownship reference exists.         */
+                                        valid receiver_ref reference exists.         */
     uint16_t cpr_cache_slots;      /**< Per-ICAO pairing-cache size (default 256).*/
 } modes_decode_cfg_t;
 

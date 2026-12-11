@@ -1,2 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Preserve original license and attribution file bytes.
+/LICENSE.md -text -filter -ident
+/licenses/*.txt -text -filter -ident

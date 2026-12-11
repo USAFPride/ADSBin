@@ -1,5 +1,5 @@
 # ============================================================================
-#  ADSBin - partition table (IMPLEMENTATION_PLAN.md S6 Phase 0: "room for OTA").
+#  ADSBin - partition table (project design Phase 0: "room for OTA").
 #  Two equal app slots (ota_0 / ota_1) + otadata enable field firmware updates.
 #  NVS holds operator config (gain, reference position, filters - S4.7).
 #  Offsets are explicit for clarity; app slots are 64 KB aligned.

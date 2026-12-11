@@ -1,52 +1,35 @@
-# ADSBin Host-Only Unit Tests
+# ADSBin offline host tests
 
-Pure-Python tests that prove the **algorithms** behind the firmware on a PC, with
-**no ESP32-P4, no RTL-SDR, and no firmware build**. They are the host-side twin of
-the frozen device contracts:
+These standard-library Python tests validate the independent
+Mode S and CPR reference algorithms using local test data.
 
-| Test file | Proves | Mirrors |
-|---|---|---|
-| `test_cpr.py` | CPR `cpr_nl`, global even/odd pairing, local single-frame decode against ground truth | `components/modes_decode/include/cpr.h` |
-| `test_gdl90.py` | GDL90 CRC-16, byte-stuffing, framing/deframing round-trip, semicircle lat/lon + 12-bit altitude packing | `components/sinks/include/gdl90_encoder.h`, `tools/bench/WIRE_CONTRACT.md` §3 |
-| `test_sink_debug.py` | `sink_debug` traffic-table token render/parse round-trip | `tools/bench/WIRE_CONTRACT.md` §1 |
+No SDR, ESP32, serial port or network connection is required.
 
-The whole point is **independent verification**: the reference modules below are a
-clean-room reimplementation of the same specs the firmware targets. If the device
-code and these references agree on the same corpus, both are almost certainly
-right — and any disagreement is a real firmware bug, not a shared mistake.
+## Run all tests
 
-## Reference modules (reusable by the live bench harness)
+From the repository root:
 
-- `cpr_ref.py` — clean-room CPR math (ICAO Annex 10 / DO-260B), API-aligned with
-  `cpr.h`.
-- `gdl90_ref.py` — clean-room GDL90 transport + field packing (Garmin GDL90 spec
-  + ForeFlight Extended). The CRC table is **regenerated** from the CCITT
-  polynomial at import, never transcribed.
-- `sink_debug_ref.py` — `render_target()` / `parse_target()` for the WIRE_CONTRACT
-  token line. The live harness in `tools/bench/` can import `parse_target()`
-  directly so it can never drift from what these tests validate.
-- `canned_msgs.py` — ground-truth ADS-B frame corpus (real, CRC-valid frames with
-  textbook-known decoded values).
+    python -m unittest discover -s tools/bench/tests -p "test_*.py" -v
 
-## Running
+On Windows, the existing run_tests.bat launcher may also be used.
 
-```bat
-run_tests.bat
-run_tests.bat -v      :: verbose, one line per test
-```
+## Reference modules
 
-Or directly with any Python 3.x:
+- cpr_ref.py: independent CPR reference calculations.
+- canned_msgs.py: offline Mode S test corpus.
+- test_cpr.py: CRC corpus and global/local CPR regression tests.
+- ../modes_ref.py: additional Mode S and CPR reference algorithms.
 
-```bat
-python -m unittest discover -s . -p "test_*.py"
-```
+## Diagnostic regression tests
 
-No third-party packages are required — standard-library `unittest` only.
+test_host_diagnostics.py validates:
 
-## Ground truth used by `test_cpr.py`
+- Serial status parsing and backward compatibility.
+- Read-only status requests and timeout handling.
+- Bounded serial buffering and malformed input recovery.
+- Mode S CRC and frame parsing.
+- CPR latitude-zone agreement.
+- Read-only bench command dispatch.
 
-
-```
-```
-
-tests), so they are genuine air-interface frames, not synthetic.
+The tests use simulated serial links and require no
+connected receiver. GitHub Actions also runs the suite.

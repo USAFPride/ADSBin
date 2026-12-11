@@ -1,5 +1,10 @@
 # WireGuard activation — staged development
 
+> **Historical engineering record.** These staged development
+> notes preserve the original implementation decisions and test
+> evidence. They do not establish hardware qualification of the
+> current standalone receiver firmware.
+
 First stage: read the existing authenticated web configuration (web_cfg) and
 development vault (wg_private, optional wg_psk) into a bounded boot-time
 snapshot. No network changes or new activation behavior in this stage.

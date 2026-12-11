@@ -1,5 +1,5 @@
 # ─────────────────────────────────────────────────────────────────────────────
-#  components/demod1090 — 1090ES demodulator, Core 0 (IMPLEMENTATION_PLAN.md S4.2).
+#  components/demod1090 — 1090ES demodulator, Core 0 (project design).
 #
 #  Pulls IQ from usb_rtlsdr's ring (RingbufHandle_t) and pushes candidate
 #  modes_frame_t (by value) to a queue main owns. The public header takes both

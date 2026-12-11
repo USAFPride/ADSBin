@@ -7,17 +7,14 @@
 # --- Target -----------------------------------------------------------------
 # ESP32-P4: dual-core RISC-V, USB 2.0 High-Speed OTG host. The HS host is the
 # whole reason for this part - 2.4 Msps x 2 bytes ~= 4.8 MB/s of IQ is far past
-# what a Full-Speed S3 could carry (IMPLEMENTATION_PLAN.md S5.1).
+# what a Full-Speed S3 could carry (project design).
 CONFIG_IDF_TARGET="esp32p4"
 
 # --- Silicon revision -------------------------------------------------------
-# Our physical dev board carries an EARLY P4 sample (rev v1.3). ESP-IDF v6
-# defaults the P4 to the mass-production v3.x family, but rev <3.0 and >=3.0 are
-# a "mutually exclusive" hardware split (see esp_hw_support P4 Kconfig): a v3.x
-# image refuses to boot/flash on v1.x silicon. Opt into the pre-v3 family and
-# set the minimum supported revision to v1.0 so this v1.3 chip is in range.
-CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
-CONFIG_ESP32P4_REV_MIN_100=y
+# Target ESP32-P4 production silicon revision 3.01 or newer.
+# Earlier silicon revisions are not covered by this build.
+# CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not set
+CONFIG_ESP32P4_REV_MIN_301=y
 
 # --- Console / logging ------------------------------------------------------
 # The P4's USB-C port is power + debug, carrying the console/monitor.
@@ -95,15 +92,9 @@ CONFIG_SPIRAM_SPEED_200M=y
 CONFIG_SPIRAM_USE_MALLOC=y
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 
-# --- USB Host: external hub support (dual-dongle topology) ------------------
-# MAKE-OR-BREAK for the two-dongle build. The user plugs a USB hub into the P4's
-# single HS host root port so TWO NESDR sticks (one tuned 1090 traffic, one tuned
-# 978 UAT weather) enumerate behind it. The ESP-IDF USB Host stack DISABLES
-# external-hub support by default (CONFIG_USB_HOST_HUBS_SUPPORTED defaults n);
-# with it off, anything behind a hub is simply never enumerated and the second
-# dongle is invisible. Turn it on. This is purely additive — a single dongle wired
-# DIRECTLY to the root port (no hub) still enumerates exactly as before, so the
-# 1090-only path is unaffected.
+# --- USB Host: external hub support ---------------------------
+# Allow a single RTL-SDR to enumerate directly or through a hub.
+# External hub support does not enable additional RF receivers.
 CONFIG_USB_HOST_HUBS_SUPPORTED=y
 # A single 4-port hub is one level deep (level 1). MULTI_LEVEL (cascaded hubs)
 # defaults y already; we leave it on so a hub-behind-a-hub still works, but the
@@ -118,27 +109,10 @@ CONFIG_USB_HOST_HUB_MULTI_LEVEL=y
 # reach it, so route the host stack's DMA-capable allocations there.
 CONFIG_USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM=y
 
-# The 1090 + 978 demod tasks are hard-real-time DSP pinned to Core 0 and
-# INTENTIONALLY saturate it when both bands stream (~4.8 MB/s each). That starves
-# the Core-0 IDLE task, which trips the (non-panic) task watchdog with harmless
-# but noisy "IDLE0 did not reset" warnings. Stop the WDT from watching Core 0's
-# idle task — its saturation is by design. Core 1 (housekeeping/decode) is left
-# checked so a genuine Core-1 hang is still caught.
+# The 1090 MHz demodulator performs continuous real-time DSP.
+# Retain the validated idle-task watchdog configuration until
+# hardware load and scheduling have been reassessed.
 # CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0 is not set
-# With the 978 demod moved to Core 1 to balance the DSP load, Core 1 now also runs
-# hot enough (978 demod + decode/CPR/traffic) to starve ITS idle task. Both cores
-# intentionally run near-saturated real-time DSP, so disable the idle-task WDT on
-# Core 1 as well. The WDT is non-panic (warning only) but the noise is unwanted.
+# Retain the existing Core 1 idle-task watchdog policy.
+# Reassess after single-receiver performance validation.
 # CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1 is not set
-
-# GPS disabled (no MAX-M10S module wired yet). The Kconfig defaults set real GPIOs
-# (RX=20/TX=21/PPS=22), which makes gps_clock_start() try to bring up the UART +
-# PPS-capture hardware at boot. With NO module physically present that bring-up can
-# block/hang init before the decode/traffic tasks are ever created — so the box
-# streams RF but never decodes (TRAFFIC stuck at 0). Setting the GPS RX GPIO to -1
-# is the documented master-disable: gps_clock_start() becomes a clean no-op and the
-# box runs exactly as a GPS-less board. Re-enable (and set the real pins) when a
-# module is actually wired.
-CONFIG_ADSBIN_GPS_UART_RX_GPIO=-1
-CONFIG_ADSBIN_GPS_UART_TX_GPIO=-1
-CONFIG_ADSBIN_GPS_PPS_GPIO=-1

@@ -5,44 +5,15 @@
  * @details
  *   This is Stage-1 of the ADSBin pipeline. It brings up the ESP32-P4's USB 2.0
  *   High-Speed host, enumerates a Realtek RTL2832U + Rafael Micro R820T2 dongle,
- *   supplies VBUS, configures the tuner for 1090ES reception (2.4 Msps, centred
+ *   supplies VBUS, configures the tuner for 1090ES reception (2.0 MS/s, centred
  *   on 1090 MHz, fixed ~49.6 dB gain with AGC off), and streams continuous
  *   bulk-IN IQ into an internally-owned no-split ring buffer.
  *
- *   DUAL-DONGLE SPLIT. The driver now owns up to ::RTLSDR_MAX_DEVICES dongles at
- *   once: slot 0 serves 1090ES, slot 1 serves 978 MHz UAT (the band follows the
- *   device's ::adsbin_rf_role_t, assigned by stable adoption order). EVERYTHING
- *   per-device — the USB handles, the owned IQ ring, the tuner-register shadow,
- *   the stream config, the URBs and the stats — lives in a ::usb_rtlsdr_dev_t
- *   slot; the single housekeeping task, the one USB Host client and the one
- *   recursive lock stay process-global. Every chip/device helper takes a
- *   `usb_rtlsdr_dev_t *d` and pokes `d->...`; the hot path finds its slot via the
- *   `d` carried in usb_transfer_t.context. The legacy single-dongle public API is
- *   preserved as a thin device-0 (= 1090) shim so existing callers behave
- *   BYTE-FOR-BYTE identically when exactly one dongle is present.
- *
- *   THE RING IS THE SEAM (plan S2). This driver OWNS the IQ ring. The bulk-IN
- *   completion callback (Core 0) writes ::iq_block_t-described chunks straight
- *   into it; demod1090 pulls from the same ring. `main` fetches the handle via
- *   usb_rtlsdr_get_iq_ring() and hands it to demod1090_start(). Each ring item
- *   is an ::iq_block_t whose @c samples pointer addresses the bytes immediately
- *   after the header in the SAME ring allocation — which is only possible because
- *   we reserve the slot with xRingbufferSendAcquire() (so we know the final
- *   address before we fill it) and finish with xRingbufferSendComplete().
- *
- *   REAL-TIME CONTRACT. The bulk completion runs on Core 0 and MUST NEVER block.
- *   If the ring is full we DROP the block, bump @c overflow_drops, fire an
- *   OVERFLOW event hint, and immediately re-arm the URB — we never wait on the
- *   ring. All chip control I/O (control transfers) happens off the hot path,
- *   during start()/stop()/set_*, serialised by a mutex.
- *
- *   CLEAN-ROOM TUNER BRING-UP. Every RTL2832U / R820T2 register write below is
- *   derived from the PUBLIC Realtek RTL2832U datasheet and the Rafael Micro
- *   R820T2 register-description document — the named fields and their meanings
- *   are documented inline. NO code was copied from the GPLv2 librtlsdr or any
- *   GPL dump1090 fork. See usb_rtlsdr_internal.h for the annotated register map.
- *
- * @copyright Novabox / ADSBin. Receive-only, experimental, non-certified.
+ *   SINGLE RECEIVER. The driver adopts one RTL-SDR for 1090 MHz reception.
+ *   USB handles, IQ ring, tuner state, stream configuration, transfers and
+ *   statistics reside in usb_rtlsdr_dev_t. The housekeeping task, USB Host
+ *   client and recursive lock are shared driver resources.
+ *   Transfer callbacks identify the device through usb_transfer_t.context.
  */
 
 #include <string.h>
@@ -70,14 +41,6 @@ static const char *TAG = "usb_rtlsdr";
  * the process-global state plus the per-device `dev[]` slot array. */
 static usb_rtlsdr_ctx_t s_ctx;
 
-/* Role override for the FIRST adopted dongle (see the role-assignment block in
- * task_try_open_pending). NONE => no override, default 1090. A file-scope static,
- * NOT a config-component read, so this driver keeps ZERO dependency on the config
- * component — the app sets it via the public usb_rtlsdr_set_role_override(). Safe
- * to set before or after init; the adopt path reads it once, when seen_count was
- * still 0 (i.e. for the very first dongle). */
-static adsbin_rf_role_t s_role_override = ADSBIN_ROLE_NONE;
-
 /* Bench diagnostics only: sample every 64th completed USB bulk transfer.
  * Sparse 1-in-16 I/Q sampling minimizes hot-path impact. No tuning changes. */
 static uint32_t s_diag_urb_counter;
@@ -93,26 +56,6 @@ static uint32_t s_diag_urb_counter;
 /* When the ring is full the completion path tries a SendAcquire with zero wait;
  * this is the wait it uses (never blocks the hot path). */
 #define RTLSDR_RING_NOWAIT     0
-
-/*
- * Physical-port → band role binding.
- *
- * The two NESDR Nano sticks both report a BLANK USB serial, so identity cannot
- * tell them apart. Instead we bind each role to the stable parent hub-PORT number
- * (usb_device_info_t.parent.port_num), which is fixed by which physical socket a
- * stick is soldered into. Measured on this hardware (1→4 USB expansion board off
- * the P4 HS host): facing the USB-C port, the LEFT socket enumerates as PORT 3
- * and the RIGHT as PORT 4. So:
- *
- *   PORT 3 (LEFT)  -> 1090 traffic
- *   PORT 4 (RIGHT) -> 978  UAT weather
- *
- * If a dongle's port_num matches neither (unknown hub layout / port read failed),
- * we fall back to the legacy serial/adoption-order assignment so the box still
- * works on a different board. See README "Auto-role assignment".
- */
-#define RTLSDR_PORT_1090   3u   /**< LEFT socket  (facing USB-C) => 1090 traffic. */
-#define RTLSDR_PORT_978    4u   /**< RIGHT socket (facing USB-C) => 978 weather.  */
 
 /* ═══════════════════════════════════════════════════════════════════════════
  *  Small locking + event helpers.
@@ -153,8 +96,7 @@ static inline void unlock(void)
  *   Called only from the housekeeping task (never the bulk hot path), so it is
  *   safe for the callback to do light queue work. We snapshot the callback under
  *   the lock so a concurrent register_event_callback() cannot tear the pair.
- *   @p device_index identifies WHICH slot the event pertains to (0 = 1090,
- *   1 = 978 by adoption order) so a single callback can fan out per device.
+ *   @p device_index identifies the receiver slot (0).
  */
 static void emit_event(int device_index, usb_rtlsdr_event_id_t ev)
 {
@@ -317,7 +259,7 @@ static esp_err_t ctrl_xfer(usb_rtlsdr_dev_t *d, uint8_t bmReqType, uint8_t bRequ
      * submit issued while another control transfer is still in flight returns
      * ESP_ERR_NOT_FINISHED — it was NOT queued. The original code treated that as
      * a hard failure and returned, so the very first baseband write aborted and
-     * the SDR never streamed (the cause of BLK=0 with two dongles).
+     * the SDR never streamed (BLK=0).
      *
      * The documented-correct handling: pump the CLIENT event loop (only the
      * client — never usb_host_lib_handle_events() re-entrantly, which corrupts the
@@ -414,7 +356,7 @@ static esp_err_t ctrl_xfer(usb_rtlsdr_dev_t *d, uint8_t bmReqType, uint8_t bRequ
  * their writes together (`err |= ...`), a SINGLE transient NAK failed the entire
  * sequence and the SDR never streamed (BLK=0). Retrying each individual register
  * access a few times absorbs those transient faults — every register touch goes
- * through rtl_write_reg/rtl_read_reg, so this one spot hardens the whole bring-up.
+ * through rtl_write_reg, so this one spot hardens the whole bring-up.
  * Only the cold start/stop/config paths hit this; the hot IQ path never does.
  */
 #define RTLSDR_REG_RETRIES   4
@@ -448,8 +390,7 @@ static esp_err_t ctrl_xfer_retry(usb_rtlsdr_dev_t *d, uint8_t bmReqType, uint8_t
  * write-enable strobe. Our writes were sending the bare block with no 0x10, so the
  * device STALLed every register WRITE while READs (which need no strobe) succeeded.
  * Because the whole baseband/tuner bring-up is writes, nothing ever configured and
- * the SDR never streamed (BLK=0) — masked all along because our only successful
- * decode path was +INJECT, which bypasses the radio entirely. */
+ * the SDR never streamed (BLK=0), despite successful offline decoder tests. */
 #define RTL_REG_WRITE_FLAG   0x10u
 
 /** @brief Write @p len bytes (1 or 2) to RTL2832U register @p addr in @p block.*/
@@ -469,16 +410,6 @@ static esp_err_t rtl_write_reg(usb_rtlsdr_dev_t *d, uint16_t addr, uint16_t bloc
 }
 
 /** @brief Read @p len bytes (1 or 2) from RTL2832U register @p addr/@p block. */
-static esp_err_t rtl_read_reg(usb_rtlsdr_dev_t *d, uint16_t addr, uint16_t block, uint16_t *out, uint8_t len)
-{
-    uint8_t buf[2] = {0, 0};
-    esp_err_t err = ctrl_xfer_retry(d, RTL_CTRL_IN, RTL_VENDOR_REQUEST, addr, block, buf, len);
-    if (err != ESP_OK) {
-        return err;
-    }
-    *out = (len == 1) ? buf[0] : (uint16_t)((buf[0] << 8) | buf[1]);
-    return ESP_OK;
-}
 
 /**
  * @brief Write a demod-block register on a given page.
@@ -1570,39 +1501,6 @@ static bool is_supported_dongle(uint16_t vid, uint16_t pid)
  *   the caller (identity strings are not load-bearing). The transfer goes over
  *   @p d's EP0.
  */
-static void read_string_desc(usb_rtlsdr_dev_t *d, uint8_t index, char *out, size_t out_sz)
-{
-    out[0] = '\0';
-    if (index == 0 || out_sz == 0) {
-        return;
-    }
-
-    /* USB string descriptor: wValue = (STRING<<8)|index, wIndex = LANGID. */
-    uint8_t buf[RTLSDR_STRDESC_MAX];
-    memset(buf, 0, sizeof(buf));
-    uint16_t wValue = (uint16_t)((USB_B_DESCRIPTOR_TYPE_STRING << 8) | index);
-    esp_err_t err = ctrl_xfer(d, USB_BM_REQUEST_TYPE_DIR_IN | USB_BM_REQUEST_TYPE_TYPE_STANDARD
-                                  | USB_BM_REQUEST_TYPE_RECIP_DEVICE,
-                              USB_B_REQUEST_GET_DESCRIPTOR, wValue, 0x0409,
-                              buf, sizeof(buf) - 1);
-    if (err != ESP_OK) {
-        return;
-    }
-
-    /* buf[0] = total length (incl the 2-byte header), buf[1] = descriptor type.
-     * The body is UTF-16LE starting at byte 2. */
-    uint8_t blen = buf[0];
-    if (blen < 2) {
-        return;
-    }
-    size_t n_chars = (size_t)((blen - 2) / 2);
-    size_t w = 0;
-    for (size_t i = 0; i < n_chars && w + 1 < out_sz; i++) {
-        uint16_t cp = (uint16_t)(buf[2 + i * 2] | (buf[2 + i * 2 + 1] << 8));
-        out[w++] = (cp >= 0x20 && cp < 0x7F) ? (char)cp : '?';
-    }
-    out[w] = '\0';
-}
 
 /**
  * @brief Parse the device's config descriptor to find the bulk-IN endpoint.
@@ -1920,7 +1818,7 @@ static void client_event_cb(const usb_host_client_event_msg_t *msg, void *arg)
     case USB_HOST_CLIENT_EVENT_DEV_GONE:
         /* A device went away. Find which slot owns that handle and flag it for
          * recovery; the task body tears down THAT slot and, if auto_recover,
-         * waits for a fresh NEW_DEV (a replug regains its role via seen_serial). */
+         * waits for a fresh NEW_DEV to adopt a supported receiver. */
         for (int i = 0; i < (int)RTLSDR_MAX_DEVICES; i++) {
             if (s_ctx.dev[i].in_use && msg->dev_gone.dev_hdl == s_ctx.dev[i].dev) {
                 s_ctx.dev[i].do_recover = true;
@@ -1931,65 +1829,6 @@ static void client_event_cb(const usb_host_client_event_msg_t *msg, void *arg)
     default:
         break;
     }
-}
-
-/**
- * @brief Resolve the role-slot index for a freshly-opened device by stable
- *        first-seen serial order.
- *
- * @details
- *   The role a dongle serves must survive an unplug/replug, so it is bound to the
- *   ORDER in which distinct serials are first seen, not to the volatile bus
- *   address. We keep a small map (s_ctx.seen_serial[]) of the serials we have
- *   adopted; a serial already in the map regains its original index, a new serial
- *   appends. If the serial is empty or the well-known default "00000001" (two
- *   identical sticks), first-seen order STILL applies — distinct entries are
- *   appended in adoption order, which is the natural port-enumeration order. This
- *   means two identical-serial dongles fall back to adoption order, documented.
- *
- * @return The role index 0..RTLSDR_MAX_DEVICES-1, or -1 if the map is full.
- */
-static int role_index_for_serial(const char *serial)
-{
-    /* EMPTY-SERIAL CASE — the common one for cheap RTL-SDR sticks, which usually
-     * ship with a blank (or identical) EEPROM serial. Serial-matching CANNOT
-     * disambiguate two blank-serial dongles: the first adopts as seen_serial[0]
-     * = "", then the second strncmp-matches that same empty entry and collapses
-     * back onto index 0 — so BOTH dongles were assigned role 1090 and the 978 slot
-     * never existed (the weather pipeline could never build).
-     *
-     * For a blank serial, assign by ADOPTION ORDER instead: take the next unused
-     * map slot. This is exactly the "first-seen order" the contract promises and
-     * makes two identical blank sticks land on distinct indices (0 then 1 => 1090
-     * then 978). We still bump seen_count so the next blank stick gets the
-     * following index. (Replug stability for blank-serial sticks falls back to
-     * port-enumeration order, which is the best any serial-blind scheme can do.) */
-    if (serial == NULL || serial[0] == '\0') {
-        if (s_ctx.seen_count < (int)RTLSDR_MAX_DEVICES) {
-            int idx = s_ctx.seen_count;
-            s_ctx.seen_serial[idx][0] = '\0';   /* record a blank entry */
-            s_ctx.seen_count++;
-            return idx;
-        }
-        return -1;   /* map full */
-    }
-
-    /* NON-EMPTY SERIAL — already mapped? Return its existing index (stable across
-     * replug: a known stick regains its original role). */
-    for (int i = 0; i < s_ctx.seen_count; i++) {
-        if (strncmp(s_ctx.seen_serial[i], serial, sizeof(s_ctx.seen_serial[0]) - 1) == 0) {
-            return i;
-        }
-    }
-    /* New serial: append in first-seen order if there is room. */
-    if (s_ctx.seen_count < (int)RTLSDR_MAX_DEVICES) {
-        int idx = s_ctx.seen_count;
-        strncpy(s_ctx.seen_serial[idx], serial, sizeof(s_ctx.seen_serial[0]) - 1);
-        s_ctx.seen_serial[idx][sizeof(s_ctx.seen_serial[0]) - 1] = '\0';
-        s_ctx.seen_count++;
-        return idx;
-    }
-    return -1;
 }
 
 /**
@@ -2056,50 +1895,10 @@ static void task_try_open_pending(void)
         return;
     }
 
-    /* ── ROLE ASSIGNMENT ─────────────────────────────────────────────────────
-     * PRIMARY: bind the band to the stable physical hub PORT, so the correctly-
-     * tuned antenna always stays on the right band no matter which stick powers up
-     * first (the two blank-serial Nanos are otherwise indistinguishable). */
-    bool first_device = (s_ctx.seen_count == 0);
-    adsbin_rf_role_t role;
-    bool role_by_port = true;
+    /* Standalone receiver: any supported dongle serves 1090 MHz. */
 
-    if (d->port_num == RTLSDR_PORT_1090) {
-        role = ADSBIN_ROLE_1090;
-    } else if (d->port_num == RTLSDR_PORT_978) {
-        role = ADSBIN_ROLE_978_UAT;
-    } else {
-        /* FALLBACK: unknown port (different hub / port read failed) — keep the box
-         * working via the legacy stable-serial / adoption-order assignment. */
-        role_by_port = false;
-        int role_idx = role_index_for_serial(d->info.serial);
-        if (role_idx < 0) {
-            role_idx = d->index;   /* map full (shouldn't happen) — fall back to slot. */
-        }
-        role = (role_idx == 0) ? ADSBIN_ROLE_1090 : ADSBIN_ROLE_978_UAT;
-    }
-
-    /* Override hook: a lone dongle can be forced to 978 (or pinned to 1090). The
-     * override only applies to the FIRST adopted device so a second stick still
-     * takes the next free band. */
-    if (first_device && s_role_override != ADSBIN_ROLE_NONE) {
-        role = s_role_override;
-    }
-    d->role = role;
-
-    ESP_LOGI(TAG, "role slot[%d] = %s (by %s, PORT=%u)",
-             d->index, (role == ADSBIN_ROLE_978_UAT) ? "978-UAT" : "1090",
-             role_by_port ? "port" : "serial/order", (unsigned)d->port_num);
-
-    /* Seed the slot's stream config from its role's band. Gain/ppm/bias defaults
-     * were already seeded into every slot at init; the band is what differs. */
-    if (role == ADSBIN_ROLE_978_UAT) {
-        d->center_freq_hz  = UAT_CENTER_FREQ_HZ;
-        d->sample_rate_sps = UAT_SAMPLE_RATE_HZ;
-    } else {
-        d->center_freq_hz  = ADSB_CENTER_FREQ_HZ;
-        d->sample_rate_sps = ADSB_SAMPLE_RATE_HZ;
-    }
+    ESP_LOGI(TAG, "receiver slot[%d] = 1090 (PORT=%u)",
+             d->index, (unsigned)d->port_num);
 
     /* The slot is now occupied. Latch this device's streaming intent from the
      * GLOBAL latched intent so a start() issued before plug-in still auto-starts. */
@@ -2439,17 +2238,14 @@ static void usb_task(void *arg)
  * @brief Seed one device slot's defaults at init.
  *
  * @details
- *   Sets the slot index, the band/stream defaults and the gain/ppm/bias defaults
- *   that init used to seed into the lone singleton. Slot 0 gets the canonical
- *   1090 band; slot 1 gets sane 1090 defaults too (its real band is set at adopt
- *   from its role). The ring is allocated by the caller (init).
+ *   Sets the receiver index, stream frequency, sample rate, gain, PPM and bias
+ *   defaults. The IQ ring is allocated during driver initialization.
  */
 static void seed_device_defaults(usb_rtlsdr_dev_t *d, int index)
 {
     d->index = index;
 
-    /* Stream config: both slots start on the 1090 band so a slot adopted as the
-     * 1090 device needs no change; a slot adopted as 978 is re-seeded at adopt. */
+    /* Initialize the 1090 MHz receiver stream configuration. */
     d->center_freq_hz      = ADSB_CENTER_FREQ_HZ;
     d->sample_rate_sps     = ADSB_SAMPLE_RATE_HZ;
     d->gain_mode           = USB_RTLSDR_GAIN_MANUAL_FIXED;
@@ -2457,7 +2253,6 @@ static void seed_device_defaults(usb_rtlsdr_dev_t *d, int index)
     d->freq_correction_ppm = 0;
     d->bias_tee_enable     = false;
 
-    d->role   = ADSBIN_ROLE_NONE;
     d->in_use = false;
     d->state  = USB_RTLSDR_STATE_UNINIT;
 }
@@ -2480,9 +2275,7 @@ esp_err_t usb_rtlsdr_init(const usb_rtlsdr_config_t *cfg)
                                                                 : ADSBIN_CORE_DSP;
     s_ctx.auto_recover         = (cfg) ? cfg->auto_recover : true;
 
-    /* Seed each device slot's stream-config defaults (slot 0 = 1090 exactly as
-     * the old code seeded the singleton; slot 1 also gets sane 1090 defaults and
-     * is re-banded at adopt from its role). */
+    /* Initialize the receiver slot's stream configuration. */
     for (int i = 0; i < (int)RTLSDR_MAX_DEVICES; i++) {
         seed_device_defaults(&s_ctx.dev[i], i);
     }
@@ -2496,9 +2289,7 @@ esp_err_t usb_rtlsdr_init(const usb_rtlsdr_config_t *cfg)
         goto fail;
     }
 
-    /* Allocate one owned IQ no-split ring PER device slot. Size = depth *
-     * (header + payload), plus the 8-byte per-item ring header the no-split type
-     * adds. Both slots get an identical ring so either can be the 1090 device. */
+    /* Allocate the owned IQ no-split ring, including item headers and alignment. */
     {
         const size_t item_payload = sizeof(iq_block_t) + s_ctx.block_size_pairs * 2u;
         const size_t per_item     = item_payload + 8u + 4u;   /* hdr + alignment.*/
@@ -2700,21 +2491,6 @@ RingbufHandle_t usb_rtlsdr_get_iq_ring(void)
     return s_ctx.inited ? s_ctx.dev[0].iq_ring : NULL;
 }
 
-RingbufHandle_t usb_rtlsdr_get_iq_ring_for_role(adsbin_rf_role_t role)
-{
-    if (!s_ctx.inited) {
-        return NULL;
-    }
-    /* Return the ring of whichever IN-USE device currently holds this role. The
-     * ring exists from init per slot, but we only hand it out when a dongle is
-     * actually adopted into that role. */
-    for (int i = 0; i < (int)RTLSDR_MAX_DEVICES; i++) {
-        if (s_ctx.dev[i].in_use && s_ctx.dev[i].role == role) {
-            return s_ctx.dev[i].iq_ring;
-        }
-    }
-    return NULL;
-}
 
 int usb_rtlsdr_active_count(void)
 {
@@ -2728,21 +2504,6 @@ int usb_rtlsdr_active_count(void)
         }
     }
     return n;
-}
-
-adsbin_rf_role_t usb_rtlsdr_role_of(int idx)
-{
-    if (!s_ctx.inited || idx < 0 || idx >= (int)RTLSDR_MAX_DEVICES) {
-        return ADSBIN_ROLE_NONE;
-    }
-    return s_ctx.dev[idx].role;
-}
-
-void usb_rtlsdr_set_role_override(adsbin_rf_role_t role)
-{
-    /* A bare file-scope assignment — safe before or after init. The adopt path
-     * reads it once, for the first device. */
-    s_role_override = role;
 }
 
 esp_err_t usb_rtlsdr_start_index(int idx, const usb_rtlsdr_stream_config_t *cfg)

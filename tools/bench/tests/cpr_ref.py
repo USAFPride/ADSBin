@@ -90,7 +90,7 @@ def cpr_global_decode(even, odd, latest_is_odd):
     Global CPR: recover an absolute lat/lon from a matched even+odd frame pair.
 
     No reference position is required - this is what lets the receiver report
-    aircraft positions with no ownship fix at all. The caller guarantees the two
+    aircraft positions with no receiver reference position. The caller guarantees the two
     frames are a fresh, genuine pair; latest_is_odd picks which frame's latitude
     zone anchors the answer (you decode against the MOST RECENT frame so the fix
     is current).
@@ -157,7 +157,7 @@ def cpr_local_decode(frame, ref_lat, ref_lon):
     Local CPR: resolve a SINGLE frame relative to a known nearby reference.
 
     Faster than global (one message, no even/odd wait) but only valid when the
-    reference (ownship, or the last good fix) is within ~180 NM of the target, so
+    reference (receiver position or the last good aircraft fix) is within ~180 NM of the target, so
     the zone disambiguation lands in the right bin.
 
     @param frame    dict-like with keys odd (bool), lat_cpr, lon_cpr.

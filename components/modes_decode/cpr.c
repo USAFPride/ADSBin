@@ -204,7 +204,7 @@ int cpr_global_decode(const modes_cpr_frame_t *even, const modes_cpr_frame_t *od
  *
  *  Algorithm (DO-260B §2.2.3.2.4): the reference position resolves the zone
  *  ambiguity directly, so no pairing is needed. Valid only when the true
- *  position is within ~½ zone (≈180 NM) of the reference, which ownship always
+ *  position is within ~½ zone (≈180 NM) of the reference, which receiver_ref always
  *  is for traffic we care about.
  * ─────────────────────────────────────────────────────────────────────────── */
 int cpr_local_decode(const modes_cpr_frame_t *frame, double ref_lat, double ref_lon,

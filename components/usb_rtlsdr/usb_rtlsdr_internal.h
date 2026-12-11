@@ -251,15 +251,8 @@ extern "C" {
 #define RTLSDR_URB_SIZE              (32u * 1024u)
 #define RTLSDR_NUM_URBS              2u
 
-/* Maximum number of RTL-SDR dongles this driver owns at once. Slot 0 serves the
- * 1090ES band, slot 1 the 978 MHz UAT band — the role is auto-tiered by stable
- * adoption order (see the role-assignment block in usb_rtlsdr.c). EVERYTHING
- * per-device is replicated ::RTLSDR_MAX_DEVICES times in ::usb_rtlsdr_dev_t; the
- * single housekeeping task, the one USB client and the one recursive lock stay
- * process-global in ::usb_rtlsdr_ctx_t and guard all slots. Bumping this to add a
- * third band would Just Work given a third antenna + role, but two is the design
- * point (1090 + 978). */
-#define RTLSDR_MAX_DEVICES           2u
+/* Maximum number of simultaneously adopted SDR receivers. */
+#define RTLSDR_MAX_DEVICES           1u
 
 /* HS bulk max-packet for the RTL2832U data endpoint (USB 2.0 high speed). */
 #define RTLSDR_BULK_MPS_HS           512u
@@ -278,9 +271,8 @@ extern "C" {
  *
  *  Everything that is bound to a SPECIFIC physical dongle lives here: its USB
  *  handles, its owned IQ ring, its tuner-register shadow, its stream config, its
- *  lifecycle flags and its stats. The driver previously kept exactly one copy of
- *  all of this inline in the singleton; the dual-dongle split moves it into this
- *  struct and stamps an array of them in ::usb_rtlsdr_ctx_t.
+ *  lifecycle flags and its stats. Receiver-specific state is stored in this structure,
+ *  owned by ::usb_rtlsdr_ctx_t.
  *
  *  CONCURRENCY. These fields are still guarded by the ONE process-global
  *  recursive `lock` in ::usb_rtlsdr_ctx_t — there is no per-device mutex. The hot
@@ -291,8 +283,7 @@ extern "C" {
  *  devices are configured serially on the same task — never concurrently.
  * ═══════════════════════════════════════════════════════════════════════════ */
 typedef struct {
-    /* ---- role + slot identity (NEW for the dual-dongle split) ---- */
-    adsbin_rf_role_t role;          /**< NONE / 1090 / 978-UAT this slot serves.*/
+    /* ---- receiver slot identity ---- */
     bool             in_use;        /**< Slot currently holds an open device.   */
     int              index;         /**< This slot's index (0 or 1) for events. */
 
@@ -362,7 +353,7 @@ typedef struct {
     /* ---- deferred runtime-tune requests (set by Core-1 set_*; applied by the
      *      single usb_task so ALL USB I/O stays on one task). Each bit asks the
      *      task to push the matching already-stored config field to the chip.
-     *      These are PER-DEVICE: a retune of slot 1 must not disturb slot 0. ---- */
+     *      These requests apply to the active receiver. ---- */
     volatile bool    cfg_dirty_freq;     /**< Re-tune the LO.                    */
     volatile bool    cfg_dirty_rate;     /**< Re-program the resampler.          */
     volatile bool    cfg_dirty_gain;     /**< Re-apply tuner gain.               */
@@ -404,16 +395,9 @@ typedef struct {
     int     task_core_id;           /**< Core pinned to (ADSBIN_CORE_DSP).      */
     bool    auto_recover;           /**< Re-enumerate on stall/disconnect.      */
 
-    /* ---- the per-device slots (slot 0 = 1090, slot 1 = 978 by adoption order).
-     *      NOTE the per-device USB handle is `dev[i].dev`; this array is `dev`. -*/
+    /* Receiver state slots; only slot 0 is supported. */
     usb_rtlsdr_dev_t dev[RTLSDR_MAX_DEVICES];
 
-    /* ---- serial-stable role map: first-seen order assigns the role slot, so a
-     *      replug of the SAME dongle regains the SAME role/index. Two dongles
-     *      with identical (or empty / default "00000001") serials simply fall
-     *      back to adoption order, which is the natural port-enumeration order. -*/
-    char seen_serial[RTLSDR_MAX_DEVICES][64]; /**< First-seen serials, in order. */
-    int  seen_count;                          /**< How many slots are mapped.    */
 
     /* ---- USB host client (ONE, shared) ---- */
     usb_host_client_handle_t client;     /**< Our USB Host client.              */

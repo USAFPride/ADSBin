@@ -41,3 +41,12 @@ components/web_ui/*.pem
 .env
 .env.local
 /device-config*.json
+
+# Local configuration backups and diagnostics.
+/sdkconfig.bak
+/sdkconfig.defaults.original
+/sdkconfig.*.bak
+/sdkconfig.*.old
+/sdkconfig.*.local
+/sdkconfig.*.original
+/overnight_adsbin.py

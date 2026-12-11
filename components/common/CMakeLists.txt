@@ -1,5 +1,5 @@
 # ─────────────────────────────────────────────────────────────────────────────
-#  components/common — the shared cross-cutting ABI (IMPLEMENTATION_PLAN.md S2).
+#  components/common — the shared cross-cutting ABI (project design).
 #
 #  This component is the single home of every type that crosses a task/core
 #  boundary (iq_block_t, modes_frame_t, adsb_msg_t, traffic_target_t, ...).

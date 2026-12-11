@@ -30,7 +30,7 @@
 #include "modes_decode.h"
 #include "modes_internal.h"
 #include "adsbin_types.h"
-#include "ownship.h"
+#include "receiver_ref.h"
 
 #include <string.h>
 #include <stdlib.h>
@@ -375,7 +375,7 @@ modes_result_t modes_decode_identification(const uint8_t *frame,
 
     // ── Emitter category. ────────────────────────────────────────────────────
     // The 3-bit CA field sits just below the type code in ME byte 0 (bits 6-8).
-    // Together with the type code it forms the GDL90/Annex-10 category set. For
+    // Together with the type code it forms the ADS-B emitter category set. For
     // the ADSBin product we surface the CA directly via the shared enum, whose
     // numeric values intentionally line up with the wire encoding for TC==4.
     const uint8_t ca = (uint8_t)(frame[4] & 0x07u);
@@ -700,7 +700,7 @@ static cpr_slot_t *cpr_cache_get_slot(uint32_t icao, int64_t now_us)
 }
 
 modes_result_t modes_decode_position_cpr(uint32_t icao, const modes_cpr_frame_t *frame,
-                                         int64_t rx_time_us, const ownship_ref_t *ref,
+                                         int64_t rx_time_us, const receiver_ref_t *ref,
                                          double *out_lat, double *out_lon)
 {
     if (frame == NULL || out_lat == NULL || out_lon == NULL) {
@@ -754,7 +754,7 @@ modes_result_t modes_decode_position_cpr(uint32_t icao, const modes_cpr_frame_t 
         }
     }
 
-    // ── Fall back to LOCAL decode against ownship, if permitted & available. ─
+    // ── Fall back to LOCAL decode against receiver_ref, if permitted & available. ─
     if (g_modes.cfg.enable_local_cpr && ref != NULL && ref->valid) {
         double lat = 0.0, lon = 0.0;
         if (cpr_local_decode(frame, ref->lat_deg, ref->lon_deg, &lat, &lon) == 0) {
@@ -776,7 +776,7 @@ modes_result_t modes_decode_position_cpr(uint32_t icao, const modes_cpr_frame_t 
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 modes_result_t modes_decode_frame(const uint8_t *frame, size_t frame_len,
-                                  int64_t rx_time_us, const ownship_ref_t *ref,
+                                  int64_t rx_time_us, const receiver_ref_t *ref,
                                   adsb_msg_t *out_msg)
 {
     if (frame == NULL || out_msg == NULL) {
@@ -858,7 +858,7 @@ modes_result_t modes_decode_frame(const uint8_t *frame, size_t frame_len,
                                               out_msg->type_code <= 22);
         }
 
-        // Attempt CPR resolution through the pairing cache (+ optional ownship).
+        // Attempt CPR resolution through the pairing cache (+ optional receiver_ref).
         cpr.rx_time_us = rx_time_us;
         double lat = 0.0, lon = 0.0;
         const modes_result_t cr =
@@ -911,7 +911,7 @@ modes_result_t modes_decode_frame(const uint8_t *frame, size_t frame_len,
 
 const char *modes_result_str(modes_result_t result)
 {
-    // Static strings; safe to return from any context (sink_debug calls this).
+    // Static strings; safe to return from any context (used for diagnostic reporting).
     switch (result) {
         case MODES_OK:                  return "MODES_OK";
         case MODES_ERR_BAD_LEN:         return "MODES_ERR_BAD_LEN";

@@ -8,7 +8,7 @@
  *
  *   POSITION RESOLUTION HAPPENS HERE (reconciled fork choice, plan S4.3): this
  *   component owns the per-ICAO CPR pairing cache and runs global even/odd
- *   pairing (no ownship needed) plus optional local decode against a reference.
+ *   pairing (no receiver_ref needed) plus optional local decode against a reference.
  *   The emitted ::adsb_msg_t therefore already carries an ABSOLUTE lat/lon when
  *   @c has_position is set; the traffic manager never handles raw CPR.
  *
@@ -30,7 +30,7 @@
 #include <stdbool.h>
 #include "esp_err.h"
 #include "adsbin_types.h"   /* adsb_msg_t, adsb_emitter_category_t */
-#include "ownship.h"        /* ownship_ref_t (for local CPR)        */
+#include "receiver_ref.h"        /* receiver_ref_t (for local CPR)        */
 #include "modes_types.h"
 #include "cpr.h"
 
@@ -63,12 +63,12 @@ void modes_decode_deinit(void);
  * @param frame         Raw 7- or 14-byte Mode-S frame, MSB-first.
  * @param frame_len     7 or 14.
  * @param rx_time_us    adsbin_now_us() when the frame was captured.
- * @param ref           Ownship reference for local CPR; NULL or !valid => global only.
+ * @param ref           Receiver reference reference for local CPR; NULL or !valid => global only.
  * @param out_msg       Filled on MODES_OK; field guards say what is populated.
  * @return ::modes_result_t status.
  */
 modes_result_t modes_decode_frame(const uint8_t *frame, size_t frame_len,
-                                  int64_t rx_time_us, const ownship_ref_t *ref,
+                                  int64_t rx_time_us, const receiver_ref_t *ref,
                                   adsb_msg_t *out_msg);
 
 /* ───────────────────────────────────────────────────────────────────────────
@@ -107,14 +107,14 @@ modes_result_t modes_decode_velocity(const uint8_t *frame, adsb_velocity_t *out_
  * @return MODES_OK only when a position was produced.
  */
 modes_result_t modes_decode_position_cpr(uint32_t icao, const modes_cpr_frame_t *frame,
-                                         int64_t rx_time_us, const ownship_ref_t *ref,
+                                         int64_t rx_time_us, const receiver_ref_t *ref,
                                          double *out_lat, double *out_lon);
 
 /* ───────────────────────────────────────────────────────────────────────────
  *  Diagnostics
  * ─────────────────────────────────────────────────────────────────────────── */
 
-/** @brief Static human-readable string for a ::modes_result_t (for sink_debug). */
+/** @brief Static human-readable string for a ::modes_result_t (for diagnostics). */
 const char *modes_result_str(modes_result_t result);
 
 /** @brief Copy a snapshot of the running decode counters. */

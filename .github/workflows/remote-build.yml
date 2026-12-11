@@ -8,6 +8,8 @@ on:
       - 'components/**'
       - 'main/**'
       - 'tools/validation/**'
+      - 'tools/bench/**'
+      - 'tools/qc.bat'
       - 'sdkconfig.defaults'
       - 'CMakeLists.txt'
       - 'partitions.csv'
@@ -21,6 +23,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+
+  host-tests:
+    name: Offline host regression tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate Python syntax
+        run: python3 -m compileall -q tools/bench
+      - name: Run offline regression tests
+        run: python3 -m unittest discover -s tools/bench/tests -p "test_*.py" -v
+
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 45

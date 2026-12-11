@@ -116,36 +116,57 @@ A gateway UDP firewall exception may separately be required on isolated VLANs.
 The VPN overlay allocates 24 lwIP sockets and caps HTTP clients at eight
 with LRU eviction. Browser status polling is single-flight. This is headroom,
 not proof of leak-free operation; validate repeated refreshes and reconnects.
-Quiet mode disables legacy debug/GDL90 output (including UDP and UAT weather),
-while retaining setup AP, traffic table, Beast and RF diagnostics.
-Never commit real deployment hostnames, addresses, coordinates, feeder IDs,
-credentials, device exports or raw logs. Use synthetic examples and redact
-serial and downloaded diagnostics before sharing. Keep captures local.
+The standalone receiver does not include legacy traffic publishers.
+Use the web dashboard and read-only serial diagnostics for receiver
+health and resource monitoring.
 
-### Standalone receiver cleanup, stage 1
+## Standalone receiver validation baseline
 
-The application no longer constructs or runs legacy publishers, serial or UDP
-GDL90 transports, or weather relays. Setup AP/STA startup is independent of
-legacy sink preferences. UAT aircraft decoding and ring draining remain pending
-a separate scope decision; receiver reference position, GPS timing and bench
-injection are retained until their dependencies are audited. Legacy source files
-and configuration migration are separate cleanup stages. External hotspot testing
-is not an independently recorded hardware result.
+The receiver cleanup removed unused radio modes, legacy output
+publishers, obsolete airborne reference features and live test
+frame injection.
 
-### Standalone receiver cleanup, stage 2
+The remaining firmware provides one 1090 MHz receive pipeline,
+Beast TCP forwarding, local aircraft tracking, runtime network
+configuration and optional WireGuard transport.
 
-The legacy firmware sink component and its dedicated host tests have been
-removed from the source tree. All three build modes check that no source from
-that component is compiled. The cleanup branch runs the remote build matrix
-on push. Older PC bench tools and documentation still need conversion to the
-receiver's status, Beast and dashboard interfaces; do not use their legacy
-publisher-dependent checks to validate this firmware.
+### Local compile validation
 
-### Standalone receiver cleanup, stage 3
+The following fresh ESP-IDF 6.0.3 profiles passed during the
+standalone receiver cleanup:
 
-The retired sink bitmask is no longer part of the RAM configuration, public
-configuration API, or NVS read/write path. Older firmware's stored key is
-intentionally left untouched, allowing rollback without an NVS migration or
-partition erase. All active settings retain their existing NVS names and types.
-The normal pre-existing NVS error-recovery path is unchanged. Do not erase
-flash as part of a cleanup upgrade.
+| Profile | Build result | Configuration checks |
+|---|---|---|
+| LAN | PASS | PASS |
+| VPN | PASS | PASS |
+| Maintenance | PASS | PASS |
+
+The offline host regression suite also passed.
+
+These results establish local compilation and host regression
+coverage only. They do not establish hardware acceptance,
+long-duration stability, network recovery or MLAT qualification.
+
+### Hardware regression acceptance
+
+Before deploying the cleaned firmware:
+
+1. Verify normal boot and existing runtime configuration.
+2. Verify SDR acquisition at the configured sample rate.
+3. Verify aircraft decoding and downstream Beast reception.
+4. Verify Wi-Fi disconnect and reconnect recovery.
+5. Verify WireGuard interruption and recovery.
+6. Verify Beast reconnect and stale-frame discard behavior.
+7. Verify that forwarding cannot bypass the intended VPN policy.
+8. Verify local and VPN management authorization.
+9. Verify that sensitive configuration fields remain protected.
+10. Validate USB removal, replacement and recovery.
+11. Compare acquisition and timestamp integrity with the
+    previously validated receiver baseline.
+12. Complete long-duration resource and temperature monitoring.
+
+Signed OTA and any security provisioning changes require
+separate acceptance procedures.
+
+Do not publish deployment addresses, credentials, private keys
+or unredacted device configuration exports.

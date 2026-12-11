@@ -1,34 +1,15 @@
 # -*- coding: utf-8 -*-
-"""
-cdc_link.py — USB-CDC serial transport for the ADSBin bench harness.
+"""USB serial text transport for ADSBin receiver diagnostics.
 
-The ESP32-P4 exposes a single USB Serial/JTAG endpoint on its USB-C port. That
-one link carries BOTH the firmware's UTF-8 console/debug text (the ``sink_debug``
-traffic table, ``+OK``/``+ERR`` injection replies) AND the binary GDL90 byte
-stream (framed by ``0x7E`` flags). This module owns the physical link: it opens
-the port, auto-detects the device by USB VID:PID, and hands the bench a clean,
-thread-safe stream of raw bytes plus a convenience line reader for the text side.
-
-Design notes
-------------
-* Pure I/O. No protocol knowledge lives here — GDL90 deframing is gdl90.py's job
-  and token parsing is sink_debug_parse.py's. Keeping this layer dumb means the
-  same link object drives every subcommand without special-casing.
-* A background reader thread continuously drains the OS serial buffer into an
-  in-memory ring of bytes. This matters because the P4 streams GDL90 + text at a
-  steady clip; if we only read on demand the kernel buffer overruns and we lose
-  frames mid-burst. The reader never blocks the CLI thread.
-* We expose two views over the same captured bytes: ``read_bytes()`` for the
-  GDL90 deframer and ``read_line()`` for the text protocols. They are consistent
-  because both are fed from the one reader thread under a single lock.
-
-Only pyserial is required (see requirements.txt). Windows-console / UTF-8 safe.
+Provides serial port enumeration, device detection and bounded,
+thread-safe console buffering. Requires pyserial.
 """
 
 from __future__ import annotations
 
 import sys
 import threading
+from collections import deque
 import time
 from dataclasses import dataclass
 from typing import List, Optional
@@ -116,301 +97,183 @@ def auto_detect_port() -> Optional[str]:
 
 
 class CdcLink:
-    """
-    A thread-safe USB-CDC link to the ADSBin device.
+    """Thread-safe serial text transport for ADSBin diagnostics."""
 
-    Opens the serial port and spins a daemon reader thread that drains incoming
-    bytes into an internal buffer. The bench pulls bytes for GDL90 deframing or
-    reads newline-delimited UTF-8 lines for the text protocols, both fed from the
-    same captured stream so the two views never disagree.
-
-    Use as a context manager so the port and reader thread are always released::
-
-        with CdcLink(port) as link:
-            link.write_line("+INJECT 8D...")
-            reply = link.read_line(timeout=1.0)
-    """
+    MAX_LINES = 4096
+    MAX_LINE_BYTES = 16384
+    READ_CHUNK_BYTES = 4096
 
     def __init__(self, port: str, baud: int = DEFAULT_BAUD,
                  read_timeout: float = 0.1) -> None:
-        """
-        Open @p port and start the background reader.
 
-        @param port          OS device name (COMx / /dev/ttyACMx).
-        @param baud          Line rate (ignored by true USB-CDC, set for UARTs).
-        @param read_timeout  Per-read timeout the reader thread uses, seconds.
-        """
-        # Open the underlying pyserial port WITHOUT asserting the modem control
-        # lines. On boards whose USB-C jack routes through a USB-UART bridge (e.g.
-        # a CH343), DTR/RTS are wired to the P4's EN/IO0 auto-reset circuit, so a
-        # default open() would reboot the device — losing any command we send and
-        # resetting the traffic table mid-test. We construct the port unopened,
-        # clear DTR/RTS, then open, so the board keeps running across connect.
-        # (A true USB-Serial/JTAG endpoint ignores these lines, so this is safe on
-        # every supported transport.)
         self._serial = serial.Serial()
         self._serial.port = port
         self._serial.baudrate = baud
         self._serial.timeout = read_timeout
         self._serial.write_timeout = 2.0
+
+        # Avoid toggling the board's automatic reset circuit.
         self._serial.dtr = False
         self._serial.rts = False
         self._serial.open()
 
-        # Captured-but-unconsumed bytes for the GDL90 deframer view.
-        self._byte_buf = bytearray()
-        # Captured text awaiting a newline for the line-reader view. We keep this
-        # separate from the byte view because the text reader strips framing it
-        # has already consumed, whereas the byte view wants everything raw.
         self._line_buf = bytearray()
-        # Completed (newline-terminated) lines, decoded to str, FIFO order.
-        self._lines: List[str] = []
-        # Persistent GDL90-frame state for the TEXT filter. Frames (0x7E..0x7E)
-        # interleave with text on the shared link and can split across read
-        # chunks, so we track "are we currently inside a frame?" ACROSS chunks and
-        # route in-frame bytes away from the text accumulator. Without persistence
-        # a frame split over two reads would leak its second half into the text.
-        self._in_gdl90_frame = False
+        self._lines = deque(maxlen=self.MAX_LINES)
+        self._discard_line = False
 
-        # One lock guards all three buffers above; held only briefly.
+        self._dropped_lines = 0
+        self._oversized_lines = 0
+
         self._lock = threading.Lock()
         self._stop = threading.Event()
 
-        # Daemon so a stuck reader can never wedge interpreter shutdown.
         self._reader = threading.Thread(
-            target=self._read_loop, name="cdc-reader", daemon=True)
+            target=self._read_loop,
+            name="cdc-reader",
+            daemon=True,
+        )
         self._reader.start()
 
-        # Brief settle after opening the port. Even with DTR/RTS cleared, the act
-        # of opening a USB-UART bridge can glitch the line for a few tens of ms;
-        # a short pause lets the device's TX settle so the FIRST command we send
-        # isn't lost to a transient. Without it, the very first inject after a
-        # fresh connect can intermittently time out while later ones succeed.
         time.sleep(0.3)
 
-    # ── lifecycle ────────────────────────────────────────────────────────────
-
-    def __enter__(self) -> "CdcLink":
+    def __enter__(self):
         return self
 
-    def __exit__(self, exc_type, exc, tb) -> None:
+    def __exit__(self, exc_type, exc, tb):
         self.close()
 
     def close(self) -> None:
-        """Stop the reader thread and close the port (idempotent)."""
-        # Signal the loop to exit, then wait briefly for it to unwind.
+        """Stop the reader and release the serial port."""
+
         self._stop.set()
+
         if self._reader.is_alive():
             self._reader.join(timeout=1.0)
 
-        # Closing the port may raise if already gone; swallow on teardown.
         try:
             if self._serial.is_open:
                 self._serial.close()
-        except Exception:
+        except (serial.SerialException, OSError):
             pass
 
-    # ── background reader ─────────────────────────────────────────────────────
-
     def _read_loop(self) -> None:
-        """
-        Drain the serial port into our buffers until asked to stop.
+        """Continuously drain incoming console text."""
 
-        Runs on the daemon thread. Every chunk is appended to BOTH the raw byte
-        view and the text-line accumulator, so a single physical read feeds both
-        consumers without re-reading the device.
-        """
         while not self._stop.is_set():
             try:
-                # in_waiting lets us grab a whole burst in one syscall; fall back
-                # to a single byte (which honours the read timeout) when idle so
-                # we never spin the CPU.
                 n = self._serial.in_waiting
-                chunk = self._serial.read(n if n > 0 else 1)
+                chunk = self._serial.read(
+                    min(max(n, 1), self.READ_CHUNK_BYTES)
+                )
             except (serial.SerialException, OSError):
-                # Device unplugged or port died — stop cleanly; the CLI will see
-                # empty reads and report it rather than crashing the thread.
                 break
 
-            if not chunk:
-                continue
-
-            # Publish the chunk to both views under the single lock.
-            with self._lock:
-                self._byte_buf.extend(chunk)
-                self._consume_lines_locked(chunk)
-
-    # GDL90 flag byte. A frame is FLAG ... FLAG; on the shared link these frames
-    # interleave with the sink_debug text and would otherwise splice into a text
-    # line and fracture a KEY=VALUE token. The byte view (read_bytes) keeps the
-    # raw stream for the GDL90 deframer; the TEXT view filters frames out below.
-    _GDL90_FLAG = 0x7E
-
-    def _filter_text_bytes(self, chunk: bytes) -> bytes:
-        """
-        Strip interleaved GDL90 frames from @p chunk for the TEXT view.
-
-        Walks the chunk byte-by-byte through a persistent in-frame state machine
-        (``self._in_gdl90_frame``), so a frame split across read chunks is handled
-        correctly: every byte from an opening 0x7E up to and including the closing
-        0x7E is dropped (it belongs to the binary GDL90 view, captured separately).
-        Each complete frame is replaced by a single newline so it acts as a line
-        boundary instead of gluing the surrounding text lines together (a blank
-        line is harmless — the parser keys only on ICAO/===/MSG lines). Bytes
-        outside any frame pass through verbatim.
-        """
-        out = bytearray()
-        for b in chunk:
-            if self._in_gdl90_frame:
-                # Inside a frame: discard until the closing flag, then emit one
-                # newline to preserve the text line boundary the frame sat on.
-                if b == self._GDL90_FLAG:
-                    self._in_gdl90_frame = False
-                    out.append(0x0A)   # '\n'
-                # else: drop the in-frame byte.
-            elif b == self._GDL90_FLAG:
-                # Opening flag — enter frame state; nothing emitted yet.
-                self._in_gdl90_frame = True
-            else:
-                # Ordinary text byte.
-                out.append(b)
-        return bytes(out)
+            if chunk:
+                with self._lock:
+                    self._consume_lines_locked(chunk)
 
     def _consume_lines_locked(self, chunk: bytes) -> None:
-        """
-        Append @p chunk to the line accumulator and split out completed lines.
+        """Assemble bounded UTF-8 lines; caller holds the lock."""
 
-        Must be called with ``self._lock`` held. Lines are split on ``\\n``; a
-        trailing ``\\r`` (CRLF from the IDF console) is stripped. Bytes after the
-        last newline stay buffered until their newline arrives.
-        """
-        # Filter interleaved binary GDL90 frames out of the text stream BEFORE
-        # accumulating, tracking frame state across chunks (the GDL90 byte view
-        # already captured them independently). This is the root fix for the
-        # shared-link interleave: text lines stay pure grammar.
-        self._line_buf.extend(self._filter_text_bytes(chunk))
+        for byte in chunk:
 
-        # Pull out every complete, newline-terminated line.
-        while True:
-            nl = self._line_buf.find(b"\n")
-            if nl < 0:
-                break
+            if byte == 0x0A:
+                if not self._discard_line:
+                    line = self._line_buf.decode(
+                        "utf-8", errors="replace"
+                    ).rstrip("\r")
 
-            # Slice off the line (without its newline) and advance the buffer.
-            raw = bytes(self._line_buf[:nl])
-            del self._line_buf[:nl + 1]
+                    if len(self._lines) == self.MAX_LINES:
+                        self._dropped_lines += 1
 
-            # Decode leniently so any residual stray byte never throws; strip CR
-            # and surrounding whitespace for clean token parsing.
-            line = raw.decode("utf-8", errors="replace").rstrip("\r")
-            self._lines.append(line)
+                    self._lines.append(line)
 
-    # ── byte view (GDL90) ─────────────────────────────────────────────────────
+                self._line_buf.clear()
+                self._discard_line = False
+                continue
 
-    def read_bytes(self, max_bytes: int = 65536) -> bytes:
-        """
-        Pull and clear up to @p max_bytes of captured raw bytes.
+            if self._discard_line:
+                continue
 
-        @return  Bytes captured since the last call (FIFO), up to the cap. Use
-                 this to feed gdl90.deframe_stream(); call it repeatedly while
-                 accumulating across a capture window.
-        """
-        with self._lock:
-            out = bytes(self._byte_buf[:max_bytes])
-            del self._byte_buf[:max_bytes]
-            return out
+            if len(self._line_buf) >= self.MAX_LINE_BYTES:
+                self._line_buf.clear()
+                self._discard_line = True
+                self._oversized_lines += 1
+                continue
 
-    def collect_bytes(self, duration_s: float) -> bytes:
-        """
-        Capture raw bytes for a fixed wall-clock window.
-
-        @param duration_s  How long to accumulate, seconds.
-        @return            All bytes the reader saw during the window. Handy for
-                           ``dump-debug``/``validate-gdl90`` which want a steady
-                           slice of the stream rather than a single read.
-        """
-        deadline = time.monotonic() + duration_s
-        out = bytearray()
-
-        # Poll the byte view until the window closes. The reader thread does the
-        # actual blocking I/O; this loop just harvests at a gentle cadence.
-        while time.monotonic() < deadline:
-            out.extend(self.read_bytes())
-            time.sleep(0.02)
-
-        # Sweep up anything that arrived in the final tick.
-        out.extend(self.read_bytes())
-        return bytes(out)
-
-    # ── text view (sink_debug / +INJECT) ──────────────────────────────────────
+            self._line_buf.append(byte)
 
     def read_line(self, timeout: float = 1.0) -> Optional[str]:
-        """
-        Return the next complete text line, or None if none arrives in time.
+        """Read the next completed line, or None on timeout."""
 
-        @param timeout  Max seconds to wait for a newline-terminated line.
-        @return         The line (no trailing newline/CR), or None on timeout.
-        """
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + max(0.0, timeout)
 
-        # Spin on the queue the reader thread fills; sleep briefly between checks
-        # so we yield the GIL and don't peg a core while waiting on the device.
-        while time.monotonic() < deadline:
+        while True:
             with self._lock:
                 if self._lines:
-                    return self._lines.pop(0)
-            time.sleep(0.01)
+                    return self._lines.popleft()
 
-        return None
+            remaining = deadline - time.monotonic()
+
+            if remaining <= 0:
+                return None
+
+            time.sleep(min(0.01, remaining))
 
     def read_lines(self, duration_s: float) -> List[str]:
-        """
-        Collect every text line seen during a fixed wall-clock window.
+        """Collect text lines during a specified interval."""
 
-        @param duration_s  Capture window, seconds.
-        @return            Lines in arrival order. Used by ``dump-debug`` to grab
-                           a full ``=== ADSBIN TRAFFIC ... ===`` block.
-        """
-        deadline = time.monotonic() + duration_s
-        out: List[str] = []
+        deadline = time.monotonic() + max(0.0, duration_s)
+        out = []
 
-        # Drain the line queue repeatedly until the window elapses.
         while time.monotonic() < deadline:
             with self._lock:
-                while self._lines:
-                    out.append(self._lines.pop(0))
-            time.sleep(0.02)
+                out.extend(self._lines)
+                self._lines.clear()
 
-        # Final sweep for lines completed on the last tick.
+            remaining = deadline - time.monotonic()
+
+            if remaining > 0:
+                time.sleep(min(0.02, remaining))
+
         with self._lock:
-            while self._lines:
-                out.append(self._lines.pop(0))
+            out.extend(self._lines)
+            self._lines.clear()
+
         return out
 
     def write_line(self, text: str) -> None:
-        """
-        Send one UTF-8 line to the device, appending a newline if absent.
+        """Send a newline-terminated serial command."""
 
-        @param text  The command line (e.g. ``"+INJECT 8D..."``). A trailing
-                     ``\\n`` is added so the firmware console sees a full line.
-        """
         if not text.endswith("\n"):
             text += "\n"
-        # Encode explicitly so the wire is always UTF-8 regardless of host locale.
+
         self._serial.write(text.encode("utf-8"))
         self._serial.flush()
 
     def drain(self) -> None:
-        """Discard any buffered/captured input (both views). Use before a probe."""
+        """Discard buffered console input before a new query."""
+
         with self._lock:
-            self._byte_buf.clear()
             self._line_buf.clear()
             self._lines.clear()
-        # Also flush whatever the OS still holds so stale frames can't leak in.
-        try:
-            self._serial.reset_input_buffer()
-        except Exception:
-            pass
+            self._discard_line = False
+
+            try:
+                self._serial.reset_input_buffer()
+            except (serial.SerialException, OSError):
+                pass
+
+    def buffer_stats(self) -> dict:
+        """Return cumulative receive-buffer diagnostics."""
+
+        with self._lock:
+            return {
+                "queued_lines": len(self._lines),
+                "partial_bytes": len(self._line_buf),
+                "dropped_lines": self._dropped_lines,
+                "oversized_lines": self._oversized_lines,
+            }
 
 
 def open_link(port: Optional[str] = None, baud: int = DEFAULT_BAUD) -> CdcLink:

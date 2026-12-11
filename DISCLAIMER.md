@@ -14,45 +14,59 @@
 
 ---
 
-## 1. Experimental and Advisory Use Only
+## 1. Experimental Ground-Based Monitoring Only
 
-The Project is an **experimental, advisory traffic-awareness aid** intended solely for
-use in **amateur-built / experimental category aircraft** by qualified persons who
-accept full responsibility for its use. It is a **receive-only** device that listens
-for ADS-B (and, in later configurations, UAT) broadcasts from *some* nearby aircraft
-and presents their approximate, supplementary positions to a separate display.
+The Project is an **experimental, receive-only aircraft monitoring
+and data-feeding system** intended for ground-based installations,
+technical experimentation, and non-safety-critical observation.
 
-The Project is **NOT** a flight instrument, **NOT** a navigation system, **NOT** a
-collision-avoidance system, **NOT** a TCAS / ACAS / TAS / TCAD or any other traffic
-advisory or resolution system, **NOT** a substitute for air traffic control, and
-**NOT** a substitute for the pilot's see-and-avoid responsibility. It is **advisory
-only**. Its outputs are convenience cues and nothing more.
+The Project receives and processes 1090 MHz Mode S / ADS-B
+broadcasts from aircraft and may display aircraft information
+locally or forward received messages to a separate feeder service.
 
-## 2. Receive-Only — Not ADS-B Out — No Equipage Credit
+The Project is **NOT** intended for airborne installation or
+operation. It is **NOT** a flight instrument, navigation system,
+collision-avoidance system, traffic advisory or resolution system,
+air traffic control system, or substitute for any approved aviation
+equipment or procedure.
 
-The Project is **receive-only ("ADS-B In")**. It **does not transmit**, it does
-**not** make your aircraft visible to ATC or to any other aircraft, and it does
-**NOT** satisfy any ADS-B Out equipage requirement or mandate (including, without
-limitation, 14 CFR §§ 91.225 / 91.227 or any equivalent rule in your jurisdiction).
-Do not treat the presence of this device as meeting any equipment requirement of any
-kind.
+Its outputs are unverified informational data only and must not
+be relied upon for safety-critical or operational aviation decisions.
 
-## 3. Not Certified — No Airworthiness Approval
+## 2. Receive-Only ADS-B - Not ADS-B Out
 
-The Project is **NOT** certified, approved, qualified, or authorized by the Federal
-Aviation Administration (FAA), the European Union Aviation Safety Agency (EASA), or
-any other civil aviation authority, regulatory body, or standards organization. It
-has **not** been developed, tested, or documented in accordance with any aviation
-software, hardware, environmental, or design-assurance standard (including, without
-limitation, DO-178C, DO-254, DO-160, DO-260, DO-282, TSO, ETSO, or any AC/AMC
-guidance).
+The Project is a receive-only Mode S / ADS-B receiver. It does not
+transmit ADS-B Out or Mode S transponder messages and does not make
+an aircraft visible to air traffic control or other aircraft.
 
-No representation is made that the Project complies with any airworthiness
-requirement. Installation or operation of the Project in any aircraft may be subject
-to regulation in your jurisdiction, and **you alone** are responsible for determining
-and ensuring compliance with all applicable laws, regulations, operating limitations,
-and the airworthiness requirements governing your aircraft. Installation in
-type-certificated aircraft is **not** intended or supported.
+Ordinary Wi-Fi and network transmissions are used for configuration,
+management, and forwarding received data. These transmissions are
+not ADS-B Out transmissions.
+
+The Project does not satisfy any aircraft equipage requirement,
+transponder requirement, ADS-B Out mandate, or other aviation
+equipment requirement.
+
+## 3. Not Certified - No Aviation Approval
+
+The Project is **NOT** certified, approved, qualified, or authorized
+by the Federal Aviation Administration (FAA), the European Union
+Aviation Safety Agency (EASA), or any other aviation authority,
+regulatory body, or standards organization.
+
+It has not been developed, tested, or documented as a certified
+aviation system under aviation software, hardware, environmental,
+or design-assurance standards.
+
+No representation is made that the Project complies with any
+airworthiness, operational aviation, or safety-critical equipment
+requirement.
+
+Installation or operation in aircraft is not intended or supported.
+
+You alone are responsible for determining and ensuring compliance
+with applicable laws, regulations, installation requirements,
+radio-frequency requirements, and network or data-service terms.
 
 ## 4. No Warranty of Any Kind
 
@@ -96,53 +110,88 @@ apply to the **fullest extent permitted by that law**, and the licensor's aggreg
 liability shall be limited to the **greater of the amount you paid (if any) for the
 specific copy of the Project giving rise to the claim, or zero**.
 
-## 6. No Substitute for See-and-Avoid and Pilot Judgment
+## 6. No Safety-Critical or Operational Reliance
 
-The Project is **never** a substitute for the pilot's **continuous outside visual
-scan and see-and-avoid responsibility**, for air traffic control services, for
-properly installed and approved traffic systems, for established procedures, for
-adequate training and currency, or for the pilot's own situational awareness — most
-especially in the traffic pattern, during taxi, takeoff, and approach, and in busy or
-non-towered airspace.
+The Project must not be used as the basis for aircraft navigation,
+traffic separation, collision avoidance, air traffic control,
+flight dispatch, emergency response, or any other safety-critical
+decision.
 
-**Do not maneuver, and do not fail to maneuver, on the basis of an ADSBin display.**
-Treat every target — and every *apparently empty* piece of sky — as unverified,
-supplementary information that may be wrong, incomplete, or absent. The pilot in
-command is at all times solely responsible for traffic separation and the safe
-operation of the aircraft and must be fully prepared to operate safely with **no
-reliance whatsoever** on the Project.
+The Project is never a substitute for approved aviation equipment,
+air traffic control services, established procedures, independent
+verification, or a pilot's see-and-avoid responsibilities.
 
-## 7. Inherent ADS-B and Operational Limitations
+Aircraft information may be missing, delayed, inaccurate,
+duplicated, misleading, or entirely unavailable.
 
-The Project shows only what it can receive and decode, and is subject to inherent and
-unavoidable limitations, including, without limitation:
+An apparently empty aircraft display does not establish that
+the corresponding airspace is clear.
 
-- **It cannot see non-cooperative traffic.** Aircraft without ADS-B Out, with it
-  switched off or inoperative, military or other exempt aircraft, gliders, balloons,
-  birds, drones, and obstacles may be **completely invisible**. There is **no primary
-  radar** in this device.
-- **TIS-B / ADS-R rebroadcast traffic** depends on ground-station coverage and on a
-  suitably equipped nearby client; it may be partial, delayed, or absent, and may
-  show duplicate or "ghost" targets.
-- **Reception is imperfect:** dropped, late, or garbled messages; antenna shadowing
-  during maneuvering; range, terrain, and line-of-sight limits; interference and a
-  raised noise floor; CPR/decoding ambiguity or error; and **position latency** mean a
-  target's shown position may lag or differ from reality.
-- **Configuration and environment:** range/altitude filtering, single-band operation
-  (1090-only configurations do not see UAT-only traffic, and vice-versa), mounting,
-  antenna, installation, or configuration error; electrical noise, brown-out, reboot,
-  or power interruption; and software defects.
+Users must remain fully prepared to operate without any reliance
+whatsoever on the Project or its outputs.
 
-Under any of these conditions the Project may report nothing, omit real aircraft, or
-report incorrectly, **without warning**.
+## 7. Inherent Receiver and Operational Limitations
+
+The Project shows or forwards only the information it can receive
+and process. Its limitations include, without limitation:
+
+- **Incomplete aircraft coverage:** Aircraft without compatible
+  transmissions, aircraft outside receiving range, and aircraft
+  obscured by terrain or interference may be entirely absent.
+  The Project does not provide primary radar coverage.
+
+- **Single-band reception:** The receiver operates at 1090 MHz.
+  It does not directly receive aircraft transmissions on other
+  surveillance frequencies.
+
+- **Broadcast limitations:** Aircraft-reported information may
+  be incorrect, incomplete, delayed, duplicated, or misleading.
+  Rebroadcast traffic may depend on external coverage.
+
+- **RF and acquisition limitations:** Antenna placement, terrain,
+  interference, tuner characteristics, sample loss, USB transfer
+  interruptions, decoding errors, and hardware faults can affect
+  reception and processing.
+
+- **Position limitations:** CPR decoding and aircraft-reported
+  positions may contain errors or latency. Incorrect receiver
+  reference coordinates can affect receiver-relative calculations.
+
+- **Experimental MLAT:** Timestamp integrity, sample-clock
+  behavior, receiver location accuracy, network participation,
+  and external processing affect multilateration results.
+  Successful forwarding does not establish MLAT accuracy or
+  qualification.
+
+- **Network limitations:** Wi-Fi outages, VPN interruptions,
+  TCP reconnections, queue overflow, latency, feeder configuration,
+  and downstream service failures may interrupt or discard data.
+
+- **Security limitations:** Authentication, encrypted transport,
+  and protected credential storage do not guarantee security.
+  Vulnerabilities, configuration errors, or unauthorized access
+  may occur.
+
+- **Environmental limitations:** Power interruption, overheating,
+  electrical noise, unsuitable installation, equipment failure,
+  and software defects can cause incorrect or unavailable output.
+
+Under any of these conditions the Project may report nothing,
+omit real aircraft, forward incomplete information, or report
+incorrectly, **without warning**.
 
 ## 8. Assumption of Risk and Indemnification
 
-**You knowingly and voluntarily assume all risks** associated with building,
-installing, operating, and relying on the Project. **Aviation is inherently
-dangerous; experimental aircraft and experimental avionics compound that risk.** You
-represent that you are qualified to make your own independent assessment of the
-Project's suitability for your intended use.
+**You knowingly and voluntarily assume all risks** associated
+with building, installing, operating, distributing, and relying
+on the Project.
+
+Experimental electronic equipment and outdoor receiver installations
+may involve electrical, thermal, antenna installation, environmental,
+network security, and equipment failure risks.
+
+You represent that you are qualified to make your own independent
+assessment of the Project's suitability for your intended use.
 
 To the maximum extent permitted by applicable law, you agree to **indemnify, defend,
 and hold harmless** the licensor, the author(s), Novabox.Works, and all contributors,

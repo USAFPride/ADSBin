@@ -27,8 +27,7 @@
  *   traffic_ingest() + ~1 Hz traffic_age()
  *
  *   Additional Core-1 helper main owns:
- *     - the +INJECT console reader (this file), which lets the Python bench feed
- *       canned Mode-S frames into the *real* decode path over USB-CDC.
+ *     - the read-only serial status console, used by the host diagnostic tools.
  *
  *   The glue tasks exist because demod1090 and modes_decode are deliberately
  *   decoupled (they share only the POD `modes_frame_t` / `adsb_msg_t` ABI), so
@@ -53,22 +52,19 @@
 #include "esp_idf_version.h"
 #include "sdkconfig.h"
 
-#include <stdio.h>    // fputs/fflush for the +INJECT reply (text; CRLF-safe).
+#include <stdio.h>    // fputs/fflush for the serial status reply (text; CRLF-safe).
 #include <unistd.h>   // read()/STDIN_FILENO for UNBUFFERED console input — see the
-                      // inject console task for why stdio getchar() won't do.
+                      // status console task for why stdio getchar() won't do.
 
 #include "adsbin_app.h"     // pipeline plumbing + task tuning knobs (frozen)
 #include "adsbin_types.h"   // ADSBIN_CORE_*, adsbin_now_us(), modes_frame_t, adsb_msg_t
 
 // Component public contracts (the frozen source of truth for every call below).
 #include "adsbin_config.h"  // config_init / config_get
-#include "ownship.h"        // ownship_init / ownship_get
-#include "gps_clock.h"      // OPTIONAL MAX-M10S GPS: ownship position + clock ladder
+#include "receiver_ref.h"        // receiver_ref_init / receiver_ref_get
 #include "usb_rtlsdr.h"     // RTL-SDR USB-HS host driver
 #include "demod1090.h"      // 1090ES demodulator (Core 0)
-#include "demod978.h"       // 978 UAT demodulator (Core 0, weather path)
 #include "modes_decode.h"   // Mode-S / ADS-B decoder (Core 1)
-#include "uat_decode.h"     // UAT message decoder (Core 1, weather path)
 #include "traffic.h"        // traffic table manager (Core 1)
 #include "wifi_link.h"
 #include "wifi_station.h"
@@ -91,9 +87,7 @@ static const char *TAG = "adsbin";
  * ─────────────────────────────────────────────────────────────────────────── */
 #define ADSBIN_DECODE_TASK_STACK   6144   /**< decode glue: modes_decode_frame().  */
 #define ADSBIN_TRAFFIC_TASK_STACK  4096   /**< traffic glue: ingest + age.         */
-#define ADSBIN_INJECT_TASK_STACK   4096   /**< +INJECT console line reader.        */
-#define ADSBIN_UAT_DECODE_STACK    6144   /**< UAT decode glue: uat_decode_adsb(). */
-#define ADSBIN_UAT_UPLINK_STACK    4096   /**< weather glue: drain ring -> 0x07.   */
+#define ADSBIN_CONSOLE_TASK_STACK   4096   /**< Serial status line reader.        */
 
 /* Bench RF diagnostics: run on Core 1, never in the USB/DSP hot path.
  * Actual input sample rate, ring drops, and I/Q range distinguish a USB
@@ -162,7 +156,7 @@ static void rf_diag_task(void *arg)
 #define ADSBIN_AGE_INTERVAL_US     (1000000)   /**< traffic_age() cadence (~1 Hz).  */
 #define ADSBIN_DECODE_POP_TICKS    portMAX_DELAY /**< block on the frame queue.     */
 #define ADSBIN_TRAFFIC_POP_MS      100         /**< msg-queue poll so age can run.  */
-#define ADSBIN_INJECT_MAX_LINE     80          /**< longest +INJECT line we accept. */
+#define ADSBIN_CONSOLE_MAX_LINE     80          /**< Maximum serial console command length. */
 
 /* ───────────────────────────────────────────────────────────────────────────
  *  Singleton plumbing + the handles the glue tasks need. Built once in
@@ -177,33 +171,27 @@ static size_t web_ui_aircraft_count(void)
     return s_traffic ? traffic_count(s_traffic) : 0u;
 }
 
-/* ── 978 UAT / weather path state (built on demand when a 978 dongle appears) ── */
-static volatile bool      s_978_built;        /**< true once the 978 pipeline is up.*/
-static TaskHandle_t       s_uat_decode_task;  /**< Core-1 UAT decode glue task.    */
-static TaskHandle_t       s_uat_uplink_task;  /**< Core-1 weather uplink glue task.*/
-static volatile bool      s_uat_tasks_run;    /**< Keeps the two UAT glue tasks alive.*/
-
 /* ═══════════════════════════════════════════════════════════════════════════
- *  Ownship helper
+ *  Receiver reference helper
  *
- *  modes_decode wants a per-call ownship reference for *local* CPR. ownship_get()
+ *  modes_decode wants a per-call receiver_ref reference for *local* CPR. receiver_ref_get()
  *  is non-blocking and internally synchronized, so we simply snapshot it once per
  *  frame on the decode task; that always reflects the latest manual/GPS fix
  *  without main caching anything stale.
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 /**
- * @brief Copy the current ownship reference, returning NULL when unset.
+ * @brief Copy the current receiver_ref reference, returning NULL when unset.
  *
  * @param scratch  Caller-provided storage to copy the reference into.
  * @return @p scratch when a valid reference exists, else NULL (=> global CPR).
  */
-static const ownship_ref_t *ownship_snapshot(ownship_ref_t *scratch)
+static const receiver_ref_t *receiver_ref_snapshot(receiver_ref_t *scratch)
 {
-    // ownship_get() always fills the struct (even when !valid) so the caller can
+    // receiver_ref_get() always fills the struct (even when !valid) so the caller can
     // inspect valid/source; we translate "!valid" into the NULL the decode/local
     // CPR contract expects ("NULL or !valid => global only").
-    if (ownship_get(scratch) != ESP_OK || !scratch->valid) {
+    if (receiver_ref_get(scratch) != ESP_OK || !scratch->valid) {
         return NULL;
     }
     return scratch;
@@ -213,7 +201,7 @@ static const ownship_ref_t *ownship_snapshot(ownship_ref_t *scratch)
  *  DECODE GLUE TASK (Core 1)
  *
  *  Pops candidate frames from demod1090's output queue, runs the full Mode-S /
- *  ADS-B decode against the live ownship reference, and on MODES_OK fans the
+ *  ADS-B decode against the live receiver_ref reference, and on MODES_OK fans the
  *  decoded message out: (a) onto msg_queue for the traffic task, (b) to any sink
  *  that opted into per-message feed, and (c) to the status LED heartbeat.
  * ═══════════════════════════════════════════════════════════════════════════ */
@@ -228,7 +216,7 @@ static void decode_task(void *arg)
 
     modes_frame_t  frame;     // by-value frame popped from the queue
     adsb_msg_t     msg;       // decoded result handed to traffic/sinks
-    ownship_ref_t  own;       // scratch for the per-frame ownship snapshot
+    receiver_ref_t  own;       // scratch for the per-frame receiver_ref snapshot
 
     for (;;) {
         // Block until demod1090 hands us a candidate frame. The frame is POD and
@@ -238,8 +226,8 @@ static void decode_task(void *arg)
             continue;
         }
 
-        // Snapshot ownship fresh for this frame so local CPR follows live config.
-        const ownship_ref_t *ref = ownship_snapshot(&own);
+        // Snapshot receiver_ref fresh for this frame so local CPR follows live config.
+        const receiver_ref_t *ref = receiver_ref_snapshot(&own);
 
         // Full decode: CRC + DF gate, parse, and CPR resolution against the
         // decoder's internal pairing cache. frame.rx_time_us was carried all the
@@ -321,279 +309,17 @@ static void traffic_task(void *arg)
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
- *  978 UAT / WEATHER PATH (Core 0 demod + two Core-1 glue tasks)
+ *  STATUS CONSOLE HANDLER (Core 1)
  *
- *  Stood up ON DEMAND the moment a 978-role dongle is adopted (at boot if two
- *  sticks are present, or live via the hotplug event callback). The 1090 path is
- *  byte-for-byte unaffected: when no 978 dongle exists this whole block is never
- *  built. Data flow:
- *
- *     usb_rtlsdr 978-role IQ ring ─► demod978 (Core 0)
- *        ├─ uat_frame_queue (uat_frame_t) ─► UAT DECODE GLUE (Core 1)
- *        │     └─ uat_decode_adsb ─► adsb_msg_t ─► msg_queue (SHARED with 1090!)
- *        └─ uat_uplink_ring (uat_uplink_t) ─► UPLINK GLUE (Core 1)
- *              └─ discard unsupported uplinks
- *
- *  UAT traffic therefore merges into the SAME traffic table as 1090 with no extra
- *  plumbing; only the FIS-B weather uplink is a distinct output.
- * ═══════════════════════════════════════════════════════════════════════════ */
-
-/**
- * @brief Core-1 UAT decode glue: uat_frame_queue -> uat_decode_adsb -> msg_queue.
- *
- * Identical in shape to decode_task: it pops a candidate UAT frame, decodes it to
- * the shared adsb_msg_t, and fans it out exactly like a 1090 message (msg_queue +
- * traffic LED), so UAT aircraft populate the one traffic table.
- */
-static void uat_decode_task(void *arg)
-{
-    (void)arg;
-    ESP_LOGI(TAG, "uat decode task up on core %d", xPortGetCoreID());
-
-    uat_frame_t frame;       // by-value frame popped from the queue
-    adsb_msg_t  msg;         // decoded result handed to traffic/sinks
-
-    while (s_uat_tasks_run) {
-        // Block (bounded) on the UAT frame queue so teardown stays responsive.
-        if (xQueueReceive(s_pipeline.uat_frame_queue, &frame,
-                          pdMS_TO_TICKS(100)) != pdTRUE) {
-            continue;
-        }
-
-        // Parse the FEC-corrected UAT payload into the shared adsb_msg_t. UAT
-        // carries an absolute position directly (no CPR), so this is a pure parse.
-        uat_result_t r = uat_decode_adsb(frame.data, frame.len_bytes,
-                                         frame.rx_time_us, &msg);
-        if (r != UAT_OK) {
-            ESP_LOGV(TAG, "uat decode drop: %d", (int)r);
-            continue;
-        }
-
-        // (a) Hand to the traffic task via the SAME msg_queue 1090 uses — UAT and
-        //     1090 observations merge into one ICAO-keyed table downstream.
-        if (xQueueSend(s_pipeline.msg_queue, &msg, 0) != pdTRUE) {
-            ESP_LOGW(TAG, "msg_queue full; dropping UAT ICAO %06" PRIX32,
-                     adsb_icao_get(&msg));
-        }
-
-        // (c) Heartbeat the TRAFFIC LED on a fresh UAT position fix.
-        if (msg.has_position) {
-            status_notify_traffic();
-        }
-    }
-
-    vTaskDelete(NULL);
-}
-
-/**
- * @brief Core-1 UAT glue: drain unsupported uplink frames.
- *
- * The uplink frames are large (432 B) and infrequent, so they arrive by reference
- * through a no-split ring. We validate the header (never relay garbage to the EFB)
- * then discard unsupported uplinks. The borrowed ring item is returned promptly.
- */
-static void uat_uplink_task(void *arg)
-{
-    (void)arg;
-    ESP_LOGI(TAG, "uat uplink task up on core %d", xPortGetCoreID());
-
-    while (s_uat_tasks_run) {
-        size_t item_size = 0;
-        uat_uplink_t *up = (uat_uplink_t *)xRingbufferReceive(
-            s_pipeline.uat_uplink_ring, &item_size, pdMS_TO_TICKS(100));
-        if (!up) {
-            continue;   // timeout: re-check the run flag and loop.
-        }
-
-        // Discard unsupported uplinks while retaining UAT aircraft reception.
-        // Return the borrowed ring item — never retain up->payload past this.
-        vRingbufferReturnItem(s_pipeline.uat_uplink_ring, up);
-    }
-
-    vTaskDelete(NULL);
-}
-
-/**
- * @brief Stand up the entire 978 UAT / weather pipeline (idempotent).
- *
- * @details
- *   Called when a 978-role dongle becomes available (at start, or from the
- *   hotplug callback). It fetches the 978-role IQ ring, builds the UAT frame queue
- *   + uplink ring (main owns them), starts demod978 (Core 0), inits uat_decode,
- *   creates the weather sink on the existing transports, and launches the two
- *   Core-1 glue tasks. Every failure is non-fatal and leaves the 1090 path intact.
- *   A second call once built is a no-op.
- */
-static void build_978_pipeline(void)
-{
-    if (s_978_built) {
-        return;   // already up.
-    }
-
-    // The 978-role ring only exists once usb_rtlsdr has adopted a 978 dongle.
-    RingbufHandle_t ring978 = usb_rtlsdr_get_iq_ring_for_role(ADSBIN_ROLE_978_UAT);
-    if (ring978 == NULL) {
-        return;   // no 978 dongle adopted yet; nothing to build.
-    }
-    s_pipeline.iq_ring_978 = ring978;
-
-    // Build the UAT IPC main owns: a by-value frame queue and a no-split uplink
-    // ring sized for a few 432-byte frames.
-    s_pipeline.uat_frame_queue = xQueueCreate(ADSBIN_UAT_FRAME_QUEUE_LEN,
-                                              sizeof(uat_frame_t));
-    {
-        // Ring item = header + 432-byte payload; size for the configured depth
-        // with the no-split per-item overhead, mirroring the IQ ring sizing.
-        const size_t per_item = sizeof(uat_uplink_t) + UAT_UPLINK_PAYLOAD_BYTES + 8u + 4u;
-        s_pipeline.uat_uplink_ring = xRingbufferCreate(per_item * ADSBIN_UAT_UPLINK_RING_BLOCKS,
-                                                       RINGBUF_TYPE_NOSPLIT);
-    }
-    if (!s_pipeline.uat_frame_queue || !s_pipeline.uat_uplink_ring) {
-        ESP_LOGW(TAG, "978 IPC alloc failed - weather path disabled");
-        return;
-    }
-
-    // Init + start the 978 demod. It is pinned to ADSBIN_CORE_DECODE (Core 1),
-    // NOT Core 0, to BALANCE THE DSP LOAD ACROSS BOTH RISC-V CORES. Core 0 already
-    // runs the USB RX task AND the 1090 demod (each consuming ~4.8 MB/s of raw IQ);
-    // adding the equally heavy 978 demod there saturated Core 0 so completely that
-    // interrupts starved and the box silently reset. Moving 978 to Core 1 (which
-    // runs decode/CPR/traffic/sinks) spreads the two demods one-per-core so neither
-    // core is pinned at 100%. The 978 ring is lock-free, so cross-core is safe.
-    const demod978_config_t dcfg978 = {
-        .sample_rate_hz  = UAT_SAMPLE_RATE_HZ,
-        .task_core_id    = ADSBIN_CORE_DECODE,
-        .task_priority   = ADSBIN_PRIO_DEMOD978,
-        .task_stack_size = 0,     // component default
-        .sync_max_errors = 0,     // 0 => component default (4)
-    };
-    esp_err_t err = demod978_init(&dcfg978);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "demod978_init failed: %s - weather disabled", esp_err_to_name(err));
-        return;
-    }
-    err = demod978_start(s_pipeline.iq_ring_978, s_pipeline.uat_frame_queue,
-                         s_pipeline.uat_uplink_ring);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "demod978_start failed: %s - weather disabled", esp_err_to_name(err));
-        return;
-    }
-
-    // The UAT decoder is stateless; init just validates.
-    uat_decode_init(NULL);
-
-    // Launch the two Core-1 glue tasks.
-    s_uat_tasks_run = true;
-    xTaskCreatePinnedToCore(uat_decode_task, "adsbin_uatdec",
-                            ADSBIN_UAT_DECODE_STACK, NULL,
-                            ADSBIN_PRIO_UAT_DECODE, &s_uat_decode_task, ADSBIN_CORE_DECODE);
-    xTaskCreatePinnedToCore(uat_uplink_task, "adsbin_uatup",
-                            ADSBIN_UAT_UPLINK_STACK, NULL,
-                            ADSBIN_PRIO_UAT_UPLINK, &s_uat_uplink_task, ADSBIN_CORE_DECODE);
-
-    // Reflect 978 in the live band map (RAM only — never fights the stored value).
-    {
-        adsbin_config_t c;
-        if (config_get(&c) == ESP_OK) {
-            config_set_band_map(c.band_map | ADSBIN_BAND_978);
-        }
-    }
-
-    s_978_built = true;
-    ESP_LOGI(TAG, "978 UAT/weather pipeline up (traffic merges into shared table)");
-}
-
-/**
- * @brief Tear down the 978 pipeline when the weather dongle is unplugged.
- *
- * Stops the demod + glue tasks, leaving the 1090
- * path completely untouched. The IQ ring belongs to usb_rtlsdr (it idles when the
- * dongle is gone), so we only release what main owns.
- */
-static void teardown_978_pipeline(void)
-{
-    if (!s_978_built) {
-        return;
-    }
-
-    // Stop feeding first (Core 0), then the consumers (Core 1).
-    demod978_stop();
-    s_uat_tasks_run = false;
-    // The glue tasks self-delete on their next 100 ms timeout; give them a moment.
-    vTaskDelay(pdMS_TO_TICKS(150));
-    s_uat_decode_task = NULL;
-    s_uat_uplink_task = NULL;
-
-    demod978_deinit();
-
-    if (s_pipeline.uat_frame_queue) {
-        vQueueDelete(s_pipeline.uat_frame_queue);
-        s_pipeline.uat_frame_queue = NULL;
-    }
-    if (s_pipeline.uat_uplink_ring) {
-        vRingbufferDelete(s_pipeline.uat_uplink_ring);
-        s_pipeline.uat_uplink_ring = NULL;
-    }
-    s_pipeline.iq_ring_978 = NULL;
-
-    s_978_built = false;
-    ESP_LOGI(TAG, "978 UAT/weather pipeline torn down (1090 unaffected)");
-}
-
-/**
- * @brief usb_rtlsdr lifecycle event sink — drives live hotplug of the 978 path.
- *
- * @details
- *   Runs in the driver's housekeeping task (NOT the Core-0 hot path), so it may
- *   create/delete FreeRTOS tasks. On a 978-role dongle CONNECTED we build the
- *   weather pipeline; on its DISCONNECTED we tear it down. The 1090 dongle's
- *   events are ignored here (its pipeline is stood up unconditionally at start).
- */
-static void usb_event_cb(usb_rtlsdr_event_id_t ev, int device_index, void *user_ctx)
-{
-    (void)user_ctx;
-
-    // Only react to the device currently serving the 978 role.
-    adsbin_rf_role_t role = usb_rtlsdr_role_of(device_index);
-    if (role != ADSBIN_ROLE_978_UAT) {
-        return;
-    }
-
-    switch (ev) {
-    case USB_RTLSDR_EVENT_CONNECTED:
-    case USB_RTLSDR_EVENT_STREAM_STARTED:
-        // A weather dongle arrived (or restarted streaming) — bring the path up.
-        build_978_pipeline();
-        break;
-    case USB_RTLSDR_EVENT_DISCONNECTED:
-        // The weather dongle went away — tear down, leaving traffic running.
-        teardown_978_pipeline();
-        break;
-    default:
-        break;
-    }
-}
-
-/* ═══════════════════════════════════════════════════════════════════════════
- *  +INJECT CONSOLE HANDLER (Core 1)
- *
- *  Implements the firmware side of the frozen USB-CDC wire contract
- *  (tools/bench/WIRE_CONTRACT.md §2): the bench sends "+INJECT <hex>" lines over
- *  the shared USB-C link; we parse 14/28 hex chars into a modes_frame_t and push
- *  it onto frame_queue — so an injected frame travels the EXACT same decode path
- *  as a real off-air frame — and reply "+OK" / "+ERR <reason>".
+ *  Implements the read-only serial diagnostic contract in
+ *  tools/bench/WIRE_CONTRACT.md. The +STATUS command reports
+ *  receiver health, temperature and decode counters.
+ *  Console commands do not introduce frames into the RF pipeline.
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 /**
  * @brief Convert one ASCII hex nibble to its 0..15 value, or -1 if not hex.
  */
-static int hex_nibble(char c)
-{
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;   // not a hex digit
-}
 
 /**
  * @brief Write a short reply line back to the host over the console link.
@@ -604,105 +330,10 @@ static int hex_nibble(char c)
  * pushes it out immediately rather than waiting on the line buffer, so the host
  * sees the +OK/+ERR with no added latency.
  */
-static void inject_reply(const char *line)
+static void console_reply(const char *line)
 {
     fputs(line, stdout);
     fflush(stdout);
-}
-
-/**
- * @brief Handle the "+ROLE <auto|1090|978>" console verb (single-dongle override).
- *
- * @details
- *   Lets the operator pin a LONE dongle's RF role for staged testing — e.g. force
- *   the first dongle to 978 to validate the weather path before a second stick
- *   exists. It persists the choice to NVS (so it survives reboots), pushes it to
- *   the live driver override, and applies it immediately by re-driving the dongle:
- *   tearing down any 978 pipeline and re-starting device 0 on the new band. The
- *   override is ignored by the driver once two dongles are present.
- *
- * @return true if the line was a +ROLE command (handled); false otherwise.
- */
-static bool role_handle_line(const char *line)
-{
-    static const char PREFIX[] = "+ROLE ";
-    const size_t plen = sizeof(PREFIX) - 1;
-    if (strncmp(line, PREFIX, plen) != 0) {
-        return false;
-    }
-
-    // Skip the prefix + any spaces before the argument.
-    const char *arg = line + plen;
-    while (*arg == ' ') {
-        arg++;
-    }
-
-    // Map the argument to a role override value (0 auto / 1 1090 / 2 978).
-    uint8_t role;
-    adsbin_rf_role_t drv_role;
-    if (strncmp(arg, "auto", 4) == 0) {
-        role = 0; drv_role = ADSBIN_ROLE_NONE;
-    } else if (strncmp(arg, "1090", 4) == 0) {
-        role = 1; drv_role = ADSBIN_ROLE_1090;
-    } else if (strncmp(arg, "978", 3) == 0) {
-        role = 2; drv_role = ADSBIN_ROLE_978_UAT;
-    } else {
-        inject_reply("+ERR BADROLE\n");
-        return true;
-    }
-
-    // Persist (RAM + flash) and push to the driver override.
-    config_set_role_override(role);
-    config_commit();
-    usb_rtlsdr_set_role_override(drv_role);
-
-    // Apply now without a reboot: drop any 978 pipeline, then re-start device 0 so
-    // the adopt path re-tunes the lone dongle to its new role. A 978 force will
-    // rebuild the weather pipeline on the next CONNECTED/START event.
-    teardown_978_pipeline();
-    {
-        // Re-drive device 0's stream so it re-tunes to the override's band. The
-        // driver re-reads the override on the next adopt; stopping + starting the
-        // stream triggers a clean re-tune of the open dongle.
-        usb_rtlsdr_stop();
-        usb_rtlsdr_stream_config_t scfg = {
-            .center_freq_hz      = (drv_role == ADSBIN_ROLE_978_UAT) ? UAT_CENTER_FREQ_HZ
-                                                                     : ADSB_CENTER_FREQ_HZ,
-            .sample_rate_sps     = (drv_role == ADSBIN_ROLE_978_UAT) ? UAT_SAMPLE_RATE_HZ
-                                                                     : ADSB_SAMPLE_RATE_HZ,
-            .gain_mode           = USB_RTLSDR_GAIN_MANUAL_FIXED,
-            .gain_tenth_db       = 0,   // 0 => driver default
-            .freq_correction_ppm = 0,
-            .bias_tee_enable     = false,
-            .device_index        = 0,
-        };
-        usb_rtlsdr_start(&scfg);
-    }
-    // If we forced 978, the 978-role ring will appear — build the weather path.
-    if (drv_role == ADSBIN_ROLE_978_UAT) {
-        build_978_pipeline();
-    }
-
-    inject_reply("+OK\n");
-    return true;
-}
-
-/**
- * @brief Map a clock_quality_t rung to its short wire token.
- *
- * Kept tiny and local so the +STATUS line emits a stable, parser-friendly word
- * for each GPS ladder rung rather than a bare integer the host would have to map.
- */
-static const char *gps_quality_token(clock_quality_t q)
-{
-    switch (q) {
-    case CLOCK_QUALITY_DISCIPLINED: return "DISCIPLINED";
-    case CLOCK_QUALITY_HOLDOVER:    return "HOLDOVER";
-    case CLOCK_QUALITY_NMEA_FIX:    return "NMEA_FIX";
-    case CLOCK_QUALITY_FREE_RUNNING:return "FREE_RUNNING";
-    case CLOCK_QUALITY_NONE:
-    default:                        return "NONE";
-    }
 }
 
 /**
@@ -724,11 +355,11 @@ static const char *health_token(bool device_present, bool overtemp)
  * @brief Handle the "+STATUS" console verb — emit one frozen unit-status line.
  *
  * @details
- *   The QC bench (tools/bench/qc_gui.py) sends "+STATUS" and reads back a single
+ *   The QC bench (tools/bench/adsbin_bench.py) sends "+STATUS" and reads back a single
  *   "=== ADSBIN STATUS ... ===" line so a manufacturing operator can see, at a
  *   glance, whether a freshly-built unit is healthy: SDR dongle presence/stream,
- *   die temperature (live + peak, for the §7 no-fan decision), coarse health, and
- *   GPS ladder rung / fix. Every field is read through an EXISTING public accessor
+ *   die temperature (live + peak), coarse health and decode counters.
+ *   Every field is read through an existing public accessor
  *   — no new component state — so this verb is a pure observer and never perturbs
  *   the decode path. The grammar is frozen in WIRE_CONTRACT.md §4.
  *
@@ -763,11 +394,6 @@ static bool status_handle_line(const char *line)
     const float STATUS_QC_CRIT_C = 95.0f;
     bool overtemp = (!isnan(temp_c) && temp_c >= STATUS_QC_CRIT_C);
 
-    /* ── GPS ladder snapshot ─────────────────────────────────────────────────
-     * Wait-free seqlock read; quality NONE on a board with no GPS wired. */
-    gps_clock_t gps = (gps_clock_t){0};
-    (void)gps_clock_get(&gps);
-
     /* ── Decode-chain counters (the localization ladder) ─────────────────────
      * These let an operator (or us, debugging in the field) see exactly WHERE the
      * 1090 pipeline goes quiet: RF → preamble → frame → CRC → position. Read down
@@ -796,7 +422,6 @@ static bool status_handle_line(const char *line)
                      "=== ADSBIN STATUS "
                      "DONGLES=%d PRESENT=%d STREAMING=%d "
                      "TEMP=%.1f PEAK=%.1f HEALTH=%s "
-                     "GPS=%s GPSFIX=%d "
                      "PRE=%llu FRM=%llu COK=%u CFAIL=%u DFDROP=%u POS=%u ===\n",
                      dongles,
                      (int)ust.device_present,
@@ -804,8 +429,6 @@ static bool status_handle_line(const char *line)
                      (double)temp_c,
                      (double)peak_c,
                      health_token(ust.device_present, overtemp),
-                     gps_quality_token(gps.quality),
-                     (int)gps.has_ownship_fix,
                      (unsigned long long)dstat.preambles_detected,
                      (unsigned long long)dstat.frames_emitted,
                      (unsigned)mstat.crc_ok,
@@ -813,102 +436,27 @@ static bool status_handle_line(const char *line)
                      (unsigned)mstat.df_dropped,
                      (unsigned)positions);
     if (n > 0) {
-        inject_reply(buf);
+        console_reply(buf);
     }
     return true;
 }
 
-/**
- * @brief Parse and execute one fully-received console line.
- *
- * Recognises "+INJECT <hex>", "+ROLE <auto|1090|978>" and "+STATUS"; anything
- * else is ignored silently (the line may simply be ESP-IDF console traffic). On a
- * valid frame it builds a ::modes_frame_t and pushes it to the decode path.
- *
- * @param line  NUL-terminated line with the trailing CR/LF already stripped.
- */
-static void inject_handle_line(char *line)
+/** Dispatch read-only serial status commands. */
+static void console_handle_line(char *line)
 {
-    // The +ROLE verb (single-dongle role override for staged weather testing).
-    if (role_handle_line(line)) {
-        return;
-    }
-
     // The +STATUS verb (manufacturing QC unit-status query). Pure observer.
     if (status_handle_line(line)) {
         return;
     }
-
-    // Fast reject: only act on the "+INJECT " prefix; leave everything else for
-    // the IDF console so we never fight it for unrelated input.
-    static const char PREFIX[] = "+INJECT ";
-    const size_t plen = sizeof(PREFIX) - 1;
-    if (strncmp(line, PREFIX, plen) != 0) {
-        return;
-    }
-
-    // Skip the prefix and any extra spaces before the hex payload.
-    const char *hex = line + plen;
-    while (*hex == ' ') {
-        hex++;
-    }
-
-    // Length gate: a Mode-S frame is exactly 14 (short/56-bit) or 28 (long/112-
-    // bit) hex chars. Anything else is a malformed request.
-    size_t hexlen = strlen(hex);
-    if (hexlen != (MODES_SHORT_BYTES * 2) && hexlen != (MODES_LONG_BYTES * 2)) {
-        inject_reply("+ERR BADLEN\n");
-        return;
-    }
-
-    // Decode the hex into a by-value candidate frame. data[] is zero-initialised
-    // so a short frame leaves bytes [7..13] clean.
-    modes_frame_t frame = (modes_frame_t){0};
-    frame.len_bytes = (uint8_t)(hexlen / 2);
-
-    for (size_t i = 0; i < hexlen; i += 2) {
-        int hi = hex_nibble(hex[i]);
-        int lo = hex_nibble(hex[i + 1]);
-        if (hi < 0 || lo < 0) {
-            inject_reply("+ERR BADHEX\n");
-            return;
-        }
-        frame.data[i / 2] = (uint8_t)((hi << 4) | lo);
-    }
-
-    // Populate the rest of the frame header the way demod1090 would: df is the
-    // pre-computed DF gate (byte0 >> 3); the injected frame has no real RF, so we
-    // stamp a perfect preamble score and "unknown" signal level, and timestamp it
-    // now so CPR pairing/aging treat it as a just-received frame.
-    frame.df             = (uint8_t)(frame.data[0] >> 3);
-    frame.preamble_score = 255;
-    frame.signal_level   = 0;
-    frame.rx_time_us     = adsbin_now_us();
-
-    // Push it onto the SAME queue demod1090 feeds, so the decode glue task picks
-    // it up and runs it through the real modes_decode -> traffic -> sinks path.
-    // A short wait gives a momentarily-full queue a chance to drain.
-    if (xQueueSend(s_pipeline.frame_queue, &frame, pdMS_TO_TICKS(50)) != pdTRUE) {
-        inject_reply("+ERR QUEUEFULL\n");
-        return;
-    }
-
-    inject_reply("+OK\n");
 }
 
-/**
- * @brief Core-1 task: read USB-CDC bytes, assemble lines, dispatch +INJECT.
- *
- * Reads a byte at a time with a short timeout and accumulates into a line buffer
- * until CR or LF. Overlong lines (no terminator within the buffer) are flushed
- * defensively so a flood of junk can't wedge the parser.
- */
-static void inject_console_task(void *arg)
+/** Read serial console lines and dispatch status queries. */
+static void status_console_task(void *arg)
 {
     (void)arg;
-    ESP_LOGI(TAG, "inject console task up on core %d", xPortGetCoreID());
+    ESP_LOGI(TAG, "status console task up on core %d", xPortGetCoreID());
 
-    char   line[ADSBIN_INJECT_MAX_LINE + 1];
+    char   line[ADSBIN_CONSOLE_MAX_LINE + 1];
     size_t len = 0;
 
     for (;;) {
@@ -932,10 +480,10 @@ static void inject_console_task(void *arg)
             // End of line: NUL-terminate and dispatch (ignoring blank lines).
             if (len > 0) {
                 line[len] = '\0';
-                inject_handle_line(line);
+                console_handle_line(line);
                 len = 0;
             }
-        } else if (len < ADSBIN_INJECT_MAX_LINE) {
+        } else if (len < ADSBIN_CONSOLE_MAX_LINE) {
             // Accumulate printable input into the line buffer.
             line[len++] = (char)ch;
         } else {
@@ -956,28 +504,9 @@ const adsbin_pipeline_t *adsbin_app_pipeline(void)
 }
 
 /**
- * @brief Build the gps_clock_cfg_t from the menuconfig GPS pin selection.
+ * @brief One-shot bring-up: config + receiver_ref, then construct the shared IPC.
  *
- * Mirrors status_cfg_from_kconfig(): the GPS wiring is board-specific, so it stays
- * operator-selectable via Kconfig. A negative RX pin (the default) means "no GPS" —
- * gps_clock_init()/start() then no-op and the firmware behaves as if GPS did not
- * exist. Defined here (above adsbin_app_init) because adsbin_app_init() calls it.
- */
-static gps_clock_cfg_t gps_cfg_from_kconfig(void)
-{
-    gps_clock_cfg_t cfg = {0};
-    cfg.uart_num     = CONFIG_ADSBIN_GPS_UART_NUM;
-    cfg.uart_rx_gpio = CONFIG_ADSBIN_GPS_UART_RX_GPIO;   // < 0 => GPS disabled
-    cfg.uart_tx_gpio = CONFIG_ADSBIN_GPS_UART_TX_GPIO;   // < 0 => no UBX config wire
-    cfg.pps_gpio     = CONFIG_ADSBIN_GPS_PPS_GPIO;       // < 0 => no PPS discipline
-    cfg.baud         = (uint32_t)CONFIG_ADSBIN_GPS_BAUD;
-    return cfg;
-}
-
-/**
- * @brief One-shot bring-up: config + ownship, then construct the shared IPC.
- *
- * Order matters: config_init() opens NVS and loads settings; ownship_init()
+ * Order matters: config_init() opens NVS and loads settings; receiver_ref_init()
  * seeds the reference from that config. The IQ ring is NOT built here — it is
  * owned by usb_rtlsdr and fetched after usb_rtlsdr_init() in adsbin_app_start();
  * here we only construct the two FreeRTOS queues main owns.
@@ -992,8 +521,7 @@ esp_err_t adsbin_app_init(void)
     ESP_LOGI(TAG, "chip: %d core(s), silicon rev v%d.%d",
              chip.cores, chip.revision / 100, chip.revision % 100);
 
-    // Persistent settings first: everything downstream (gain, ownship, filters,
-    // sink map) reads from here.
+    // Persistent settings first: gain, receiver reference and filters.
     esp_err_t err = config_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "config_init failed: %s", esp_err_to_name(err));
@@ -1004,26 +532,12 @@ esp_err_t adsbin_app_init(void)
     if (err != ESP_OK) ESP_LOGE(TAG, "Local security failed closed: %s", esp_err_to_name(err));
     device_security_start_reset_button();
 
-    // Ownship reference, seeded from the just-loaded config (manual lat/lon if
+    // Receiver reference reference, seeded from the just-loaded config (manual lat/lon if
     // present; otherwise an invalid ref => global-CPR-only, which is fully valid).
-    err = ownship_init();
+    err = receiver_ref_init();
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "ownship_init failed: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "receiver_ref_init failed: %s", esp_err_to_name(err));
         return err;
-    }
-
-    // GPS clock (OPTIONAL). MUST init after ownship (it pushes/clears ownship). With
-    // the RX pin at its Kconfig default of -1 this is fully inert — no UART, no task,
-    // GDL90 ownship silent — so an un-wired board behaves exactly as before. The
-    // task itself is spawned later in adsbin_app_start(); init only publishes the
-    // initial NONE snapshot and records the wiring. A failure here is non-fatal.
-    {
-        const gps_clock_cfg_t gcfg = gps_cfg_from_kconfig();
-        esp_err_t gerr = gps_clock_init(&gcfg);
-        if (gerr != ESP_OK) {
-            ESP_LOGW(TAG, "gps_clock_init failed (%s) - GPS feature disabled",
-                     esp_err_to_name(gerr));
-        }
     }
 
     // Construct the two queues main owns. Both carry small POD structs by value,
@@ -1102,17 +616,6 @@ esp_err_t adsbin_app_start(void)
         return err;
     }
 
-    // Push the stored single-dongle role override (0 auto / 1 1090 / 2 978) to the
-    // driver BEFORE any dongle is adopted, so a lone stick forced to 978 (for
-    // staged weather testing) is tuned correctly the moment it enumerates.
-    {
-        uint8_t ovr = config_get_role_override();
-        adsbin_rf_role_t drv = (ovr == 2) ? ADSBIN_ROLE_978_UAT
-                             : (ovr == 1) ? ADSBIN_ROLE_1090
-                             :              ADSBIN_ROLE_NONE;
-        usb_rtlsdr_set_role_override(drv);
-    }
-
     /* ── Bring the C6 Wi-Fi SoftAP up BEFORE the SDRs start streaming ───────────
      * The esp-hosted RPC bring-up of the C6 SoftAP shares the SDIO transport and
      * CPU with the USB-RX + demod path. If both RTL-SDRs are already streaming at
@@ -1147,11 +650,6 @@ esp_err_t adsbin_app_start(void)
 
 #endif /* remote STA vs SoftAP */
 
-    // Register the lifecycle callback that drives LIVE hotplug of the 978/weather
-    // pipeline: a weather dongle plugged/pulled while running stands the path up or
-    // tears it down without ever interrupting 1090 traffic.
-    usb_rtlsdr_register_event_callback(usb_event_cb, NULL);
-
     // The ring exists once init succeeds — capture it before anyone consumes it.
     s_pipeline.iq_ring = usb_rtlsdr_get_iq_ring();
     if (s_pipeline.iq_ring == NULL) {
@@ -1177,7 +675,7 @@ esp_err_t adsbin_app_start(void)
     err = usb_rtlsdr_start(&stream_cfg);
     if (err != ESP_OK) {
         // A missing dongle is non-fatal: the rest of the pipeline still stands up
-        // so +INJECT and the bench harness work without RF. Reflect it on the LED.
+        // so receiver diagnostics remain available without RF. Reflect it on the LED.
         ESP_LOGW(TAG, "usb_rtlsdr_start failed (%s) - continuing without RF",
                  esp_err_to_name(err));
     }
@@ -1217,14 +715,6 @@ esp_err_t adsbin_app_start(void)
      * an operator's range/altitude/expiry settings take effect. */
     traffic_config_t tcfg;
     traffic_config_default(&tcfg);
-    if (cfg.range_filter_m > 0.0f) {
-        tcfg.enable_range_filter = true;
-        tcfg.max_range_nm        = cfg.range_filter_m / 1852.0f;  // metres -> NM
-    }
-    if (cfg.alt_filter_ft > 0) {
-        tcfg.enable_altitude_filter = true;
-        tcfg.max_altitude_ft        = cfg.alt_filter_ft;
-    }
     if (cfg.target_expiry_s > 0) {
         tcfg.expiry_ms = cfg.target_expiry_s * 1000u;
     }
@@ -1237,12 +727,12 @@ esp_err_t adsbin_app_start(void)
         return err;
     }
 
-    // Bind the ownship reference for range cull + relative geometry. NULL/!valid
-    // simply disables range filtering (global-CPR fallback) — fully supported.
+    // Bind the receiver_ref reference for range cull + relative geometry. NULL/!valid
+    // disables receiver-relative geometry (global CPR remains available) — fully supported.
     {
-        ownship_ref_t own;
-        const ownship_ref_t *ref = ownship_snapshot(&own);
-        traffic_set_ownship(s_traffic, ref);
+        receiver_ref_t own;
+        const receiver_ref_t *ref = receiver_ref_snapshot(&own);
+        traffic_set_receiver_ref(s_traffic, ref);
     }
 
     /* ── 5. Beast forwarding (Core 1) ───────────────────────────────── */
@@ -1271,21 +761,8 @@ esp_err_t adsbin_app_start(void)
         }
     }
 
-    /* ── 6b. GPS (OPTIONAL, best-effort) ────────────────────────────────────
-     * Start the MAX-M10S GPS clock service. Mirrors the WiFi block's contract:
-     * EVERY failure here is non-fatal — GPS is a bonus, never a precondition for
-     * decoding. When the GPS RX pin is -1 (the default) gps_clock_start() is a
-     * no-op and the box runs exactly as a GPS-less board. */
-    {
-        esp_err_t gerr = gps_clock_start();
-        if (gerr != ESP_OK) {
-            ESP_LOGW(TAG, "gps_clock_start failed (%s) - GPS disabled, "
-                          "decode/reference position unaffected", esp_err_to_name(gerr));
-        }
-    }
-
     /* ── 7. Core-1 glue tasks main owns ─────────────────────────────────────
-     * decode + traffic + the +INJECT console reader. All pinned to Core 1 so the
+     * decode + traffic + the serial status reader. All pinned to Core 1 so the
      * hard-real-time Core-0 DSP path is never preempted by integration glue. */
     BaseType_t ok;
 
@@ -1308,20 +785,13 @@ esp_err_t adsbin_app_start(void)
     // The inject console reads the console link via stdio, which the IDF console
     // (UART0 or USB Serial/JTAG, per sdkconfig) has already brought up by now, so
     // the reader can pull bytes immediately without owning a peripheral itself.
-    ok = xTaskCreatePinnedToCore(inject_console_task, "adsbin_inject",
-                                 ADSBIN_INJECT_TASK_STACK, NULL,
+    ok = xTaskCreatePinnedToCore(status_console_task, "adsbin_console",
+                                 ADSBIN_CONSOLE_TASK_STACK, NULL,
                                  ADSBIN_PRIO_STATUS, NULL, ADSBIN_CORE_DECODE);
     if (ok != pdPASS) {
-        ESP_LOGE(TAG, "failed to create inject console task");
+        ESP_LOGE(TAG, "failed to create status console task");
         return ESP_ERR_NO_MEM;
     }
-
-    /* ── 8. 978 UAT / weather path, if a second dongle is already present ────────
-     * Cover the boot-with-two-dongles case: a 978-role dongle adopted during init
-     * (before the event callback could fire) is picked up here. Late hotplug is
-     * handled by usb_event_cb. build_978_pipeline() is idempotent and a no-op when
-     * no 978-role ring exists yet, so the single-dongle box skips it cleanly. */
-    build_978_pipeline();
 
     BaseType_t diag_ok = xTaskCreatePinnedToCore(rf_diag_task, "adsbin_rf_diag",
                                                  4096, NULL, ADSBIN_PRIO_STATUS,
@@ -1330,8 +800,7 @@ esp_err_t adsbin_app_start(void)
         ESP_LOGW(TAG, "RF diagnostic task unavailable");
     }
 
-    ESP_LOGI(TAG, "pipeline up: usb->demod(core0) -> decode/traffic/Beast(core1)%s",
-             s_978_built ? " + 978 UAT/weather" : "");
+    ESP_LOGI(TAG, "pipeline up: usb->demod(core0) -> decode/traffic/Beast(core1)");
 
     /* Best-effort: the web server never gates SDR reception. It is read-only
      * until authenticated TLS provisioning and encrypted NVS are available. */
