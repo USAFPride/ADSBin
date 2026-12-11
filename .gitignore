@@ -29,6 +29,7 @@ components/web_ui/*.pem
 /signing/
 /*.pem
 /build-validation-*/
+/build-production-*/
 /sdkconfig.validation.*
 
 
