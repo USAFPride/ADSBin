@@ -16,7 +16,8 @@ sys.path.insert(
     0, str(ROOT / "tools/bench/tests")
 )
 
-from test_demod_baseline import FRAME, detect
+from test_demod_baseline import FRAME
+from test_preamble_quality import proposed_detect
 from test_demod_combined import make_corpus
 
 
@@ -77,13 +78,13 @@ def run_tests(library):
     reference_hits = 0
     differences = []
 
-    # The Python reference applies threshold 28 internally.
+    # The improved Python reference applies threshold 28.
     # The C detector exposes the raw correlation score.
     # Compare both after applying the same threshold.
 
     for start in range(n - 18):
 
-        reference = bool(detect(samples, start))
+        reference = bool(proposed_detect(samples, start))
 
         native = bool(
             lib.test_detect(
@@ -108,7 +109,7 @@ def run_tests(library):
 
     # Verify the actual slicer independently of scan skipping.
     # All injected frames must be recoverable at their known
-    # legacy sample alignment.
+    # physical preamble alignment.
 
     recovered = 0
 
@@ -124,7 +125,7 @@ def run_tests(library):
         bits = lib.test_slice(
             buffer,
             n,
-            start - 1,
+            start,
             112,
             data
         )
@@ -169,7 +170,7 @@ def run_tests(library):
             assert 0 <= bits <= want
 
     print("Short-buffer cases: PASS")
-    print("Native detector and slicer regression: PASS")
+    print("Improved detector and slicer regression: PASS")
 
 
 def main():

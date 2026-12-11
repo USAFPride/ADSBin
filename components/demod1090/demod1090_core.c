@@ -87,11 +87,66 @@ bool demod1090_core_detect_preamble(uint32_t sample_rate_hz, uint64_t fp_samples
     uint32_t window;
     uint32_t p0, p1, p2, p3, v0, v1, v2, v3, v4;
     if (sample_rate_hz == 2000000u) {
-        window = 18u;
-        if (start + window >= n) return false;
-        const uint16_t *s = m + start;
-        p0 = s[1]; p1 = s[3]; p2 = s[8]; p3 = s[10];
-        v0 = s[4]; v1 = s[6]; v2 = s[11]; v3 = s[13]; v4 = s[15];
+        /*
+         * At 2 MS/s, align start with the first preamble pulse.
+         * Preamble pulses: 0, 2, 7, 9.
+         * Data begins at sample 16.
+         */
+        if (start >= n || n - start < 16u) {
+            return false;
+        }
+
+        const uint16_t *p = m + start;
+
+        /* Reject incorrect local pulse shapes early. */
+        if (!(p[0] > p[1] &&
+              p[1] < p[2] &&
+              p[2] > p[3] &&
+              p[6] < p[7] &&
+              p[7] > p[8] &&
+              p[8] < p[9] &&
+              p[9] > p[10])) {
+            return false;
+        }
+
+        uint16_t pulse_min = p[0];
+
+        if (p[2] < pulse_min) pulse_min = p[2];
+        if (p[7] < pulse_min) pulse_min = p[7];
+        if (p[9] < pulse_min) pulse_min = p[9];
+
+        uint16_t quiet_max = p[4];
+
+        if (p[5]  > quiet_max) quiet_max = p[5];
+        if (p[11] > quiet_max) quiet_max = p[11];
+        if (p[12] > quiet_max) quiet_max = p[12];
+        if (p[13] > quiet_max) quiet_max = p[13];
+        if (p[14] > quiet_max) quiet_max = p[14];
+        if (p[15] > quiet_max) quiet_max = p[15];
+
+        if (pulse_min <= quiet_max) {
+            return false;
+        }
+
+        const uint32_t pulse_mean =
+            ((uint32_t)p[0] + p[2] + p[7] + p[9]) / 4u;
+
+        const uint32_t quiet_mean =
+            ((uint32_t)p[4] + p[5] + p[11] + p[12] +
+             p[13] + p[14] + p[15]) / 7u;
+
+        if (pulse_mean <= quiet_mean) {
+            return false;
+        }
+
+        *out_score = (uint8_t)(
+            ((pulse_mean - quiet_mean) * 255u) /
+            pulse_mean
+        );
+
+        *out_level = (uint16_t)pulse_mean;
+
+        return true;
     } else {
         /* Preserve the established fractional-rate implementation unchanged. */
         window = (uint32_t)((DEMOD_PREAMBLE_US * (double)sp_us) /
@@ -169,10 +224,10 @@ int demod1090_core_slice_bits(uint32_t sample_rate_hz, uint64_t fp_samples_per_u
 
     int bits_done = 0;
     if (sample_rate_hz == 2000000u) {
-        /* Exact 2 MS/s equivalence to the legacy 32.32 bit-slicer:
-         * preamble is 16 samples, first/second half-centres round to
-         * start+17+2*b and start+18+2*b. No RF criteria changed. */
-        uint32_t first = start + 17u;
+        /* At 2 MS/s each PPM half-bit occupies one sample.
+         * The first data sample is start+16.
+         * Compare start+16+2*b against start+17+2*b. */
+        uint32_t first = start + 16u;
         for (int b = 0; b < want_bits; ++b, first += 2u) {
             if (first + 1u >= n) break;
             if (m[first] > m[first + 1u]) {
