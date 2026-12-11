@@ -65,6 +65,7 @@
 
 #include "demod1090.h"
 #include "demod1090_internal.h"
+#include "demod1090_core.h"
 #include "adsbin_types.h"
 #include "adsbin_err.h"
 
@@ -228,79 +229,10 @@ static uint32_t block_to_magnitude(const uint8_t *iq, uint32_t n_bytes)
 static bool detect_preamble(const uint16_t *m, uint32_t n, uint32_t start,
                             uint8_t *out_score, uint16_t *out_level)
 {
-    const uint64_t sp_us = s_ctx.fp_samples_per_us;   /* samples/µs, fixed pt   */
-
-    /* No RF criteria change: at exactly 2 MS/s these are the precise rounded
-     * indices produced by the legacy 32.32 calculations. Evaluate the rate once
-     * per candidate; the common path has nine plain indexed loads instead of
-     * nine floating-point multiplications and 64-bit conversions.
-     *
-     * Pulses: 0.25, 1.25, 3.75, 4.75 us -> indices 1,3,8,10.
-     * Valleys: 2,3,5.5,6.5,7.5 us -> indices 4,6,11,13,15. */
-    uint32_t window;
-    uint32_t p0, p1, p2, p3, v0, v1, v2, v3, v4;
-    if (s_ctx.sample_rate_hz == 2000000u) {
-        window = 18u;
-        if (start + window >= n) return false;
-        const uint16_t *s = m + start;
-        p0 = s[1]; p1 = s[3]; p2 = s[8]; p3 = s[10];
-        v0 = s[4]; v1 = s[6]; v2 = s[11]; v3 = s[13]; v4 = s[15];
-    } else {
-        /* Preserve the established fractional-rate implementation unchanged. */
-        window = (uint32_t)((DEMOD_PREAMBLE_US * (double)sp_us) /
-                            (double)DEMOD_FP_ONE) + 2;
-        if (start + window >= n) return false;
-        #define MAG_AT_US(us) \
-            (m[start + (uint32_t)(((uint64_t)((us) * (double)sp_us) + (DEMOD_FP_ONE/2)) >> DEMOD_FP_SHIFT)])
-        p0 = MAG_AT_US(DEMOD_PULSE0_US + 0.25);
-        p1 = MAG_AT_US(DEMOD_PULSE1_US + 0.25);
-        p2 = MAG_AT_US(DEMOD_PULSE2_US + 0.25);
-        p3 = MAG_AT_US(DEMOD_PULSE3_US + 0.25);
-        v0 = MAG_AT_US(2.0);
-        v1 = MAG_AT_US(3.0);
-        v2 = MAG_AT_US(5.5);
-        v3 = MAG_AT_US(6.5);
-        v4 = MAG_AT_US(7.5);
-        #undef MAG_AT_US
-    }
-
-    /* Sum of the four pulse magnitudes and the five valley magnitudes.         */
-    const uint32_t pulse_sum  = p0 + p1 + p2 + p3;
-    const uint32_t valley_sum = v0 + v1 + v2 + v3 + v4;
-
-    /* Mean pulse vs mean valley. A real preamble's pulses tower over the gaps. */
-    const uint32_t pulse_mean  = pulse_sum / 4u;
-    const uint32_t valley_mean = valley_sum / 5u;
-
-    /* Reject if any single pulse is weaker than the strongest valley — that is */
-    /* the cheap dump1090-style edge check that kills most false starts.        */
-    const uint32_t max_valley = (v0 > v1 ? v0 : v1);
-    const uint32_t mv2 = (v2 > v3 ? v2 : v3);
-    const uint32_t max_v = (max_valley > mv2 ? max_valley : mv2);
-    const uint32_t max_v2 = (max_v > v4 ? max_v : v4);
-
-    if (p0 <= max_v2 || p1 <= max_v2 || p2 <= max_v2 || p3 <= max_v2) {
-        return false;
-    }
-
-    /* Need real separation between pulse and valley energy. If the valleys are */
-    /* nearly as hot as the pulses this is not a clean PPM preamble.            */
-    if (pulse_mean <= valley_mean) {
-        return false;
-    }
-
-    /* Score = how cleanly the pulses dominate, mapped to 0..255. We use the    */
-    /* ratio (pulse-valley)/pulse so a perfect preamble (zero valleys) → 255.   */
-    uint32_t margin = pulse_mean - valley_mean;
-    uint32_t score32 = (margin * 255u) / (pulse_mean ? pulse_mean : 1u);
-    if (score32 > 255u) score32 = 255u;
-
-    *out_score = (uint8_t)score32;
-
-    /* Proxy RSSI: the mean pulse height, capped to 16 bits.                    */
-    *out_level = (uint16_t)(pulse_mean > 65535u ? 65535u : pulse_mean);
-
-    return true;
+    return demod1090_core_detect_preamble(
+        s_ctx.sample_rate_hz,
+        s_ctx.fp_samples_per_us,
+        m, n, start, out_score, out_level);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -318,64 +250,10 @@ static bool detect_preamble(const uint16_t *m, uint32_t n, uint32_t start,
 static int slice_bits(const uint16_t *m, uint32_t n, uint32_t start,
                       int want_bits, uint8_t *out_data)
 {
-    const uint64_t sp_us   = s_ctx.fp_samples_per_us;          /* samples/µs fp */
-    const uint64_t bit_fp  = (uint64_t)(DEMOD_BIT_US     * (double)sp_us); /* 1 bit  */
-    const uint64_t half_fp = (uint64_t)(DEMOD_HALFBIT_US * (double)sp_us); /* ½ bit  */
-
-    /* Data starts 8 µs after the preamble start. Carry it as a fixed-point     */
-    /* absolute sample position relative to the buffer origin.                  */
-    uint64_t pos = ((uint64_t)start << DEMOD_FP_SHIFT) +
-                   (uint64_t)(DEMOD_PREAMBLE_US * (double)sp_us);
-
-    /* Clear the destination so unused long-frame bytes are deterministic when  */
-    /* the caller only keeps the short-frame prefix.                            */
-    memset(out_data, 0, MODES_LONG_BYTES);
-
-    int bits_done = 0;
-    if (s_ctx.sample_rate_hz == 2000000u) {
-        /* Exact 2 MS/s equivalence to the legacy 32.32 bit-slicer:
-         * preamble is 16 samples, first/second half-centres round to
-         * start+17+2*b and start+18+2*b. No RF criteria changed. */
-        uint32_t first = start + 17u;
-        for (int b = 0; b < want_bits; ++b, first += 2u) {
-            if (first + 1u >= n) break;
-            if (m[first] > m[first + 1u]) {
-                out_data[b >> 3] |= (uint8_t)(1u << (7 - (b & 7)));
-            }
-            ++bits_done;
-        }
-        return bits_done;
-    }
-    for (int b = 0; b < want_bits; ++b) {
-
-        /* Integer sample index of this bit's first and second half centres.    */
-        /* Sampling a quarter-bit into each half lands squarely on the plateau.  */
-        /* Round-to-nearest (add ½ a sample before the shift) is essential here: */
-        /* at 2.4 samples/bit the centres land on fractional sample positions,   */
-        /* and a plain truncation would bias us a full sample earlier — onto the */
-        /* previous symbol's tail — and corrupt every bit.                       */
-        const uint64_t first_fp  = pos + (half_fp >> 1) + (DEMOD_FP_ONE >> 1);  /* ¼ bit */
-        const uint64_t second_fp = pos + half_fp + (half_fp >> 1) + (DEMOD_FP_ONE >> 1); /* ¾ bit */
-        const uint32_t i_first   = (uint32_t)(first_fp  >> DEMOD_FP_SHIFT);
-        const uint32_t i_second  = (uint32_t)(second_fp >> DEMOD_FP_SHIFT);
-
-        /* Bounds check — if the long frame runs off the end of this block we   */
-        /* stop here and let the caller treat what we have as a short frame.    */
-        if (i_second >= n) {
-            break;
-        }
-
-        /* PPM decision: first-half-louder ⇒ 1. Ties resolve to 0, matching the */
-        /* dump1090 convention (rare, and a tie is almost certainly noise).     */
-        if (m[i_first] > m[i_second]) {
-            out_data[b >> 3] |= (uint8_t)(1u << (7 - (b & 7)));
-        }
-
-        /* Advance one whole bit period and count it.                          */
-        pos += bit_fp;
-        ++bits_done;
-    }
-    return bits_done;
+    return demod1090_core_slice_bits(
+        s_ctx.sample_rate_hz,
+        s_ctx.fp_samples_per_us,
+        m, n, start, want_bits, out_data);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
