@@ -648,6 +648,24 @@ int main(void)
 
     puts("Continuous stream regression: PASS");
 
+    /* A directional leakage retry must be deterministic and non-mutating. */
+    background(m, 1024);
+    inject(m, 80, fixture);
+    m[83] = m[90] = 420;
+    uint16_t before[1024];
+    memcpy(before, m, sizeof(m));
+    uint8_t recovered_phase[14];
+    require(demod1090_core_phase_retry(m, 1024, 80, 112, recovered_phase),
+            "Directional phase correction attempted");
+    require(memcmp(before, m, sizeof(m)) == 0,
+            "Phase correction preserves stream");
+    require(memcmp(recovered_phase, fixture, 14) == 0,
+            "Phase corrected payload integrity");
+    require(!demod1090_core_phase_retry(m, 200, 80, 112, recovered_phase),
+            "Phase retry bounds");
+    require(!demod1090_core_phase_retry(m, 1024, 80, 55, recovered_phase),
+            "Phase retry invalid length");
+
     /* Unsupported DF 31 must cost only the five-bit header slice.
      * Measure requested bits rather than host wall-clock time. */
     background(m, 1024);

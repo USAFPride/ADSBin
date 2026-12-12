@@ -36,6 +36,11 @@ int demod1090_core_slice_bits(
     int want_bits,
     uint8_t *out_data);
 
+/* Bounded dump1090-style recovery at 2 MS/s. The original buffer is read-only. */
+bool demod1090_core_phase_retry(const uint16_t *m, uint32_t n,
+                              uint32_t start, unsigned bits,
+                              uint8_t *out_data);
+
 #ifdef __cplusplus
 }
 #endif

@@ -351,6 +351,8 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
         ? n - 239u
         : n - short_span;
 
+    /* At most one recovery attempt per 128 input samples. */
+    uint32_t phase_budget = n / 128u;
     uint32_t j = 0;
     while (j < scan_end) {
 
@@ -401,45 +403,39 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
         (void)cal_rate_sps;
 #endif
 
-        /* At 2 MS/s, reject unsupported DFs before slicing the payload.
-         * Keep the original general-rate path unchanged. */
         uint8_t data[MODES_LONG_BYTES];
         int got = slice_bits(m, n, j,
             rate_hz == 2000000u ? 5 : MODES_LONG_BITS, data);
-
-        /*
-         * Reject unsupported, incomplete or parity-invalid candidates
-         * without skipping potentially valid preambles behind them.
-         *
-         * Supported Mode S formats require DF-specific validation.
-         */
-        if (got < 5) {
-            ++local_incomplete;
-            ++j;
-            continue;
-        }
-
-        const uint8_t df = data[0] >> 3;
-        const unsigned frame_len = modes_transport_length(df);
-
-        if (frame_len == 0u) {
-            ++local_unsupported;
-            ++j;
-            continue;
-        }
-
-        if (rate_hz == 2000000u)
+        unsigned frame_len = got >= 5 ? modes_transport_length(data[0] >> 3) : 0u;
+        if (frame_len && rate_hz == 2000000u)
             got = slice_bits(m, n, j, (int)(frame_len * 8u), data);
+        unsigned failure = got < 5 ? 1u : !frame_len ? 2u :
+            got < (int)(frame_len * 8u) ? 1u : 3u;
+        bool valid = failure == 3u &&
+            modes_transport_validate(&icao_cache, data, frame_len, rx_us);
 
-        if (got < (int)(frame_len * 8u)) {
-            ++local_incomplete;
-            ++j;
-            continue;
+        /* A single phase retry per candidate, with a hard per-block budget.
+         * Try the original length when known; otherwise try long only.
+         * Never use corrected address parity to establish trust. */
+        if (!valid && rate_hz == 2000000u && phase_budget) {
+            unsigned retry_len = frame_len == 7u ? 7u : 14u;
+            uint8_t corrected[MODES_LONG_BYTES];
+            --phase_budget;
+            if (demod1090_core_phase_retry(m, n, j, retry_len * 8u, corrected)) {
+                uint8_t retry_df = corrected[0] >> 3;
+                if (((retry_len == 14u && (retry_df == 17u || retry_df == 18u)) ||
+                     (retry_len == 7u && retry_df == 11u)) &&
+                    modes_transport_validate(&icao_cache, corrected, retry_len, rx_us)) {
+                    memcpy(data, corrected, retry_len);
+                    frame_len = retry_len;
+                    valid = true;
+                }
+            }
         }
-
-        if (!modes_transport_validate(
-                &icao_cache, data, frame_len, rx_us)) {
-            ++local_crc_failed;
+        if (!valid) {
+            if (failure == 1u) ++local_incomplete;
+            else if (failure == 2u) ++local_unsupported;
+            else ++local_crc_failed;
             ++j;
             continue;
         }

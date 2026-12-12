@@ -268,3 +268,89 @@ int demod1090_core_slice_bits(uint32_t sample_rate_hz, uint64_t fp_samples_per_u
     }
     return bits_done;
 }
+
+/* Mode1090, a Mode S messages decoder for RTLSDR devices.
+ *
+ * Copyright (C) 2012 by Salvatore Sanfilippo <antirez@gmail.com>
+ *
+ * All rights reserved.
+ * 
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are
+ * met:
+ * 
+ *  *  Redistributions of source code must retain the above copyright
+ *     notice, this list of conditions and the following disclaimer.
+ *
+ *  *  Redistributions in binary form must reproduce the above copyright
+ *     notice, this list of conditions and the following disclaimer in the
+ *     documentation and/or other materials provided with the distribution.
+ * 
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+ * A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+ * HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+ * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+ * LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+/* Fixed-point phase correction adapted from antirez/dump1090
+ * efe64db3c6ba1520291331628a33c1e208e851a6.
+ * Original correction algorithm by Oliver Jowett.
+ * Do not modify the shared magnitude stream or change the preamble index.
+ */
+static uint16_t phase_scale(uint16_t value, uint32_t scale)
+{
+    uint32_t v = ((uint32_t)value * scale) >> 14;
+    return v > UINT16_MAX ? UINT16_MAX : (uint16_t)v;
+}
+
+bool demod1090_core_phase_retry(const uint16_t *m, uint32_t n,
+                              uint32_t start, unsigned bits,
+                              uint8_t *out_data)
+{
+    if ((bits != 56u && bits != 112u) || start >= n ||
+        n - start < 16u + bits * 2u)
+        return false;
+
+    const uint16_t *p = m + start;
+    uint32_t quiet = ((uint32_t)p[4] + p[5] + p[11] +
+                      p[12] + p[13] + p[14]) / 6u;
+    uint32_t on = (uint32_t)p[0] + p[2] + p[7] + p[9];
+    /* Use an in-preamble estimate at all boundaries, including start zero.
+     * No dependency on a previous block or a sample outside the frame. */
+    uint32_t early = 4u * p[6];
+    uint32_t late = 2u * ((uint32_t)p[3] + p[10]);
+    uint32_t leak = early > late ? early : late;
+
+    /* Reject noise-like or nearly aligned candidates before copying.
+     * Both directional excess and pulse-relative leakage must be present. */
+    uint32_t imbalance = early > late ? early - late : late - early;
+    if (leak <= 8u * quiet || imbalance < on / 8u ||
+        leak < on / 5u || on == 0u)
+        return false;
+
+    uint16_t a[224];
+    memcpy(a, p + 16u, bits * 2u * sizeof(a[0]));
+    uint32_t adjustment = 16384u * leak / (leak + on);
+    uint32_t up = 16384u + adjustment, down = 16384u - adjustment;
+    unsigned last = bits * 2u - 1u;
+    if (early > late) {
+        a[last] = phase_scale(a[last], up);
+        for (unsigned j = last - 1u; j > 0u; j -= 2u)
+            a[j-1u] = phase_scale(a[j-1u], a[j] > a[j+1u] ? down : up);
+    } else {
+        a[0] = phase_scale(a[0], up);
+        for (unsigned j = 0; j + 2u < last; j += 2u)
+            a[j+2u] = phase_scale(a[j+2u], a[j] > a[j+1u] ? up : down);
+    }
+    memset(out_data, 0, 14u);
+    for (unsigned b = 0; b < bits; ++b)
+        if (a[2u*b] > a[2u*b+1u])
+            out_data[b>>3] |= (uint8_t)(1u << (7u-(b&7u)));
+    return true;
+}
