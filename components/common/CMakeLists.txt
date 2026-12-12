@@ -10,7 +10,7 @@
 #  public header (esp_timer_get_time()).
 # ─────────────────────────────────────────────────────────────────────────────
 idf_component_register(
-    SRCS         "adsbin_err.c"
+    SRCS         "adsbin_err.c" "modes_crc.c"
     INCLUDE_DIRS "include"
     REQUIRES     esp_timer
 )

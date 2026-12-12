@@ -27,6 +27,7 @@
  * @copyright Novabox / ADSBin. Receive-only, experimental, non-certified.
  */
 
+#include "modes_crc.h"
 #include "modes_decode.h"
 #include "modes_internal.h"
 #include "adsbin_types.h"
@@ -90,64 +91,11 @@ static modes_state_t g_modes;
  *  Mode-S uses a 24-bit CRC with generator polynomial 0xFFF409 (the leading
  *  implicit bit dropped). For DF17/18 the 24-bit AP field at the tail equals the
  *  bare CRC of the preceding bits — so a correct extended-squitter frame CRCs to
- *  zero over its whole length. We build a 256-entry byte table once at init.
+ *  zero over its whole length. The shared byte table is immutable.
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-#define MODES_CRC_POLY  0xFFF409u   /**< Mode-S 24-bit generator polynomial.      */
+/* Shared immutable CRC implementation: modes_crc.h */
 
-static uint32_t g_crc_table[256];   /**< Byte-wise CRC lookup, seeded at init.    */
-static bool     g_crc_ready;        /**< True once g_crc_table is populated.       */
-
-/**
- * @brief Populate the 256-entry CRC lookup table for polynomial 0xFFF409.
- *
- * Standard MSB-first table construction: for each possible leading byte, shift
- * the byte into the high end of a 24-bit register and divide by the polynomial
- * eight times, recording the residue.
- */
-static void modes_crc_build_table(void)
-{
-    for (uint32_t byte = 0; byte < 256; ++byte) {
-        // Seed the 24-bit register with this byte in its most-significant slot.
-        uint32_t crc = byte << 16;
-
-        // Eight rounds of polynomial division (one per bit of the byte).
-        for (int bit = 0; bit < 8; ++bit) {
-            if (crc & 0x800000u) {
-                crc = (crc << 1) ^ MODES_CRC_POLY;   // top bit set => subtract poly
-            } else {
-                crc = (crc << 1);                    // otherwise just shift up
-            }
-        }
-        // Keep only the low 24 bits — Mode-S CRC is 24-bit wide.
-        g_crc_table[byte] = crc & 0xFFFFFFu;
-    }
-    g_crc_ready = true;
-}
-
-/**
- * @brief Compute the 24-bit Mode-S CRC over the message bits, excluding the
- *        trailing 24-bit parity/AP field.
- *
- * @param frame      MSB-first frame bytes.
- * @param frame_len  7 or 14.
- * @return The 24-bit CRC residue of the message portion (bytes [0 .. len-4]).
- */
-static uint32_t modes_crc_compute(const uint8_t *frame, size_t frame_len)
-{
-    uint32_t crc = 0;
-
-    // The last 3 bytes are the parity field; CRC covers everything before them.
-    const size_t n = frame_len - 3;
-
-    // Byte-at-a-time table division. Each step folds the next message byte into
-    // the running 24-bit residue.
-    for (size_t i = 0; i < n; ++i) {
-        uint8_t idx = (uint8_t)(((crc >> 16) ^ frame[i]) & 0xFFu);
-        crc = ((crc << 8) ^ g_crc_table[idx]) & 0xFFFFFFu;
-    }
-    return crc;
-}
 
 /* ═══════════════════════════════════════════════════════════════════════════
  *  Lifecycle
@@ -188,10 +136,6 @@ esp_err_t modes_decode_init(const modes_decode_cfg_t *cfg)
         return ESP_ERR_NO_MEM;
     }
 
-    // ── Seed the CRC table once (idempotent across re-inits). ────────────────
-    if (!g_crc_ready) {
-        modes_crc_build_table();
-    }
 
     // ── Commit state. ────────────────────────────────────────────────────────
     memset(&g_modes, 0, sizeof(g_modes));
@@ -244,26 +188,14 @@ modes_crc_t modes_decode_check_crc(const uint8_t *frame, size_t frame_len, uint3
         return MODES_CRC_BAD_LEN;
     }
 
-    // Lazily seed the table so the granular helpers work even before init (the
-    // host bench harness calls check_crc without a full modes_decode_init).
-    if (!g_crc_ready) {
-        modes_crc_build_table();
-    }
 
     // ── Recover the transmitted parity field (last 3 bytes, MSB-first). ──────
-    const uint32_t parity =
-        ((uint32_t)frame[frame_len - 3] << 16) |
-        ((uint32_t)frame[frame_len - 2] << 8)  |
-        ((uint32_t)frame[frame_len - 1]);
+    uint32_t recovered;
 
-    // ── Compute the expected CRC over the message portion. ───────────────────
-    const uint32_t crc = modes_crc_compute(frame, frame_len);
-
-    // For DF17/DF18 (extended squitter) the AP field carries no overlaid
-    // address: a good frame satisfies crc == parity, and the ICAO is read
-    // straight from the AA field. The XOR of the two recovers the ICAO in the
-    // general overlaid case and is zero when they match — exactly what we want.
-    const uint32_t recovered = (crc ^ parity) & 0xFFFFFFu;
+    if (!adsbin_modes_crc_syndrome(
+            frame, frame_len, &recovered)) {
+        return MODES_CRC_BAD_LEN;
+    }
 
     const uint8_t df = (uint8_t)(frame[0] >> 3);
     if (df == 17 || df == 18) {
