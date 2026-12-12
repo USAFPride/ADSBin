@@ -57,6 +57,9 @@ bool demod1090_core_split_preamble(const uint16_t *m, uint32_t n,
 #ifndef ADSBIN_HEADER_RECOVERY
 #define ADSBIN_HEADER_RECOVERY 1
 #endif
+#ifndef ADSBIN_FRAME_CONTRAST_GATE
+#define ADSBIN_FRAME_CONTRAST_GATE 1
+#endif
 #ifndef ADSBIN_RECOVERY_NOISE_GATE
 #define ADSBIN_RECOVERY_NOISE_GATE 1
 #endif

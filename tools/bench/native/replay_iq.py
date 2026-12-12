@@ -3,6 +3,7 @@ Usage: python tools/bench/native/replay_iq.py <local-file>
 No network access, decoded aircraft records or generated files in the repo.
 """
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -111,6 +112,7 @@ def main():
                 "-DADSBIN_REFERENCE_PRIMARY="+primary,"-DADSBIN_TWO_BIT_RECOVERY="+two,
                 "-DMODES_ICAO_TTL_US="+ttl,"-DADSBIN_HEADER_RECOVERY="+header,
                 "-DADSBIN_RECOVERY_NOISE_GATE="+noise,
+                "-DADSBIN_FRAME_CONTRAST_GATE="+noise,
                 "-I",str(DEMOD),"-I",str(COMMON/"include"),str(src),
                 str(DEMOD/"demod1090_core.c"),str(COMMON/"modes_crc.c"),
                 "-lm","-o",str(exe)],check=True)
@@ -119,6 +121,14 @@ def main():
             print(result.stdout,end="")
             if self_test:
                 assert "validated=100 " in result.stdout, label+" clean replay mismatch"
-        if self_test: print("Synthetic replay: PASS")
+            if self_test:
+                rng=random.Random(1090)
+                noise_file=work/"noise.iq"
+                if not noise_file.exists():
+                    noise_file.write_bytes(bytes(rng.randrange(115,141) for _ in range(4000000)))
+                noise_run=subprocess.run([str(exe),str(noise_file)],check=True,text=True,capture_output=True)
+                assert "validated=0 " in noise_run.stdout, label+" noise false acceptance"
+                print("Noise fixture:",noise_run.stdout,end="")
+        if self_test: print("Synthetic clean and noise replay: PASS")
 if __name__=="__main__":
     main()

@@ -64,6 +64,8 @@ static struct {
         uint64_t header_recovered;
         uint64_t noise_recovery_skipped;
         uint64_t df11_direct;
+        uint64_t frame_contrast_valid[4];
+        uint64_t frame_contrast_rejected[4];
         uint64_t validated_df[32];
     } stats;
 } s_ctx = {

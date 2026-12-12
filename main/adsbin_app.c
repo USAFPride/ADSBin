@@ -99,12 +99,12 @@ static void rf_diag_task(void *arg)
 {
     (void)arg;
     usb_rtlsdr_stats_t prev_usb = {0};
-    demod1090_stats_t prev_demod = {0};
+    static demod1090_stats_t prev_demod;
     int64_t previous_us = 0;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(10000));
         usb_rtlsdr_stats_t u = {0};
-        demod1090_stats_t d = {0};
+        static demod1090_stats_t d;
         if (usb_rtlsdr_get_stats(&u) != ESP_OK) continue;
         demod1090_get_stats(&d);
         int64_t now_us = esp_timer_get_time();
@@ -168,6 +168,38 @@ static void rf_diag_task(void *arg)
                  (unsigned long)u.urb_prestats_max_us,
                  (unsigned long long)sampled,
                  (unsigned long long)(u.urb_submit_failures - prev_usb.urb_submit_failures));
+        uint64_t pb=d.profile_blocks-prev_demod.profile_blocks;
+        if(pb){
+            ESP_LOGI("demod1090","PROFILE/blk: magnitude=%llu cyc preamble-scan=%llu cyc (n=%llu) stack_free_bytes=%u pressure_blocks=%llu pressure_high_blocks=%llu",
+                (unsigned long long)((d.profile_mag_cycles-prev_demod.profile_mag_cycles)/pb),
+                (unsigned long long)((d.profile_scan_cycles-prev_demod.profile_scan_cycles)/pb),
+                (unsigned long long)pb,(unsigned)d.stack_free_bytes,
+                (unsigned long long)(d.pressure_blocks-prev_demod.pressure_blocks),
+                (unsigned long long)(d.pressure_high_blocks-prev_demod.pressure_high_blocks));
+        }
+#define RF_DELTA(field) ((unsigned long long)(d.field-prev_demod.field))
+        ESP_LOGI("demod1090","RECOVERY window: phase=%llu crc=%llu ref_pre=%llu ref_valid=%llu weak=%llu df11=%llu advanced=%llu split=%llu split_valid=%llu unknown_icao=%llu header_recovered=%llu df11_direct=%llu noise_skips=%llu",
+            RF_DELTA(phase_recovered),RF_DELTA(crc_recovered),RF_DELTA(reference_preambles),
+            RF_DELTA(reference_valid),RF_DELTA(weak_recovered),RF_DELTA(df11_overlay),
+            RF_DELTA(advanced_recovered),RF_DELTA(split_candidates),RF_DELTA(split_recovered),
+            RF_DELTA(candidates_unknown_icao),RF_DELTA(header_recovered),RF_DELTA(df11_direct),
+            RF_DELTA(noise_recovery_skipped));
+        ESP_LOGI("demod1090","CONTRAST window: bins=0-255/256-767/768-1274/1275+ valid=%llu/%llu/%llu/%llu rejected=%llu/%llu/%llu/%llu",
+            RF_DELTA(frame_contrast_valid[0]),RF_DELTA(frame_contrast_valid[1]),
+            RF_DELTA(frame_contrast_valid[2]),RF_DELTA(frame_contrast_valid[3]),
+            RF_DELTA(frame_contrast_rejected[0]),RF_DELTA(frame_contrast_rejected[1]),
+            RF_DELTA(frame_contrast_rejected[2]),RF_DELTA(frame_contrast_rejected[3]));
+        ESP_LOGI("demod1090","ACQUISITION window: unknown_df=0:%llu,4:%llu,5:%llu,11:%llu,16:%llu,20:%llu,21:%llu",
+            RF_DELTA(unknown_df[0]),RF_DELTA(unknown_df[4]),RF_DELTA(unknown_df[5]),
+            RF_DELTA(unknown_df[11]),RF_DELTA(unknown_df[16]),RF_DELTA(unknown_df[20]),RF_DELTA(unknown_df[21]));
+        ESP_LOGI("demod1090","DF rates: elapsed=%.3fs total=%.2f DF0=%.2f DF4=%.2f DF5=%.2f DF11=%.2f DF16=%.2f DF17=%.2f DF18=%.2f DF20=%.2f DF21=%.2f",
+            elapsed,(double)RF_DELTA(frames_validated)/elapsed,
+            (double)RF_DELTA(validated_df[0])/elapsed,(double)RF_DELTA(validated_df[4])/elapsed,
+            (double)RF_DELTA(validated_df[5])/elapsed,(double)RF_DELTA(validated_df[11])/elapsed,
+            (double)RF_DELTA(validated_df[16])/elapsed,(double)RF_DELTA(validated_df[17])/elapsed,
+            (double)RF_DELTA(validated_df[18])/elapsed,(double)RF_DELTA(validated_df[20])/elapsed,
+            (double)RF_DELTA(validated_df[21])/elapsed);
+#undef RF_DELTA
         ESP_LOGI("memory_diag",
                  "internal_free=%u internal_min=%u internal_largest=%u psram_free=%u psram_min=%u psram_largest=%u",
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),

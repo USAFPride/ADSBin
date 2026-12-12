@@ -352,6 +352,7 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
     uint32_t local_df[32] = {0};
     uint16_t unknown_df[32]={0},unknown_quality[4]={0},unknown_level[4]={0},unknown_symbol[4]={0};
     uint32_t local_header=0,local_noise_skip=0,local_df11_direct=0;
+    uint16_t contrast_valid[4]={0},contrast_rejected[4]={0};
 
     /* Per-bit sample stride in microseconds, used to timestamp each frame at   */
     /* its true preamble position rather than the block start.                  */
@@ -504,12 +505,27 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
 #if ADSBIN_RECOVERY_NOISE_GATE
         recovery_noise=rate_hz==2000000u && score<64u && header_sum<5u*256u;
 #endif
+        /* Full-frame contrast on failed complete hard slices. Never reject
+         * already validated frames on contrast. */
+        uint32_t frame_mean=UINT32_MAX;
+        if(!valid && failure==3u && rate_hz==2000000u){
+            uint32_t sum=0,bits=frame_len*8u;
+            for(unsigned bit=0;bit<bits;++bit){
+                const uint16_t *p=m+j+16u+2u*bit;
+                sum+=p[0]>p[1]?p[0]-p[1]:p[1]-p[0];
+            }
+            frame_mean=sum/bits;
+        }
+#if ADSBIN_FRAME_CONTRAST_GATE
+        if(unknown_icao && initial_df!=11u && frame_mean<768u)
+            recovery_noise=true;
+#endif
         if(recovery_noise)++local_noise_skip;
 
         /* A single phase retry per candidate, with a hard per-block budget.
          * Try the original length when known; otherwise try long only.
          * Never use corrected address parity to establish trust. */
-        if (!valid && rate_hz == 2000000u && phase_budget) {
+        if (!valid && !recovery_noise && rate_hz == 2000000u && phase_budget) {
             unsigned retry_len = frame_len == 7u ? 7u : 14u;
             uint8_t corrected[MODES_LONG_BYTES];
             --phase_budget;
@@ -702,6 +718,7 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
             else if (failure == 2u) ++local_unsupported;
             else {
                 ++local_crc_failed;
+                if(frame_mean!=UINT32_MAX)++contrast_rejected[frame_mean<256u?0u:frame_mean<768u?1u:frame_mean<1275u?2u:3u];
                 if(unknown_icao){
                     ++local_unknown_icao;
                     ++unknown_df[initial_df];
@@ -716,6 +733,15 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
         }
 
         ++local_validated;
+        if(rate_hz==2000000u && n-j>=16u+16u*frame_len){
+            uint32_t sum=0,bits=frame_len*8u;
+            for(unsigned bit=0;bit<bits;++bit){
+                const uint16_t *p=m+j+16u+2u*bit;
+                sum+=p[0]>p[1]?p[0]-p[1]:p[1]-p[0];
+            }
+            uint32_t mean=sum/bits;
+            ++contrast_valid[mean<256u?0u:mean<768u?1u:mean<1275u?2u:3u];
+        }
 #if ADSBIN_REFERENCE_RECOVERY
         if (split_hit) ++local_split_valid;
 #endif
@@ -773,6 +799,8 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
             s_ctx.stats.unknown_quality[k]+=unknown_quality[k];
             s_ctx.stats.unknown_level[k]+=unknown_level[k];
             s_ctx.stats.unknown_symbol[k]+=unknown_symbol[k];
+            s_ctx.stats.frame_contrast_valid[k]+=contrast_valid[k];
+            s_ctx.stats.frame_contrast_rejected[k]+=contrast_rejected[k];
         }
         stats_unlock();
     }
@@ -792,7 +820,7 @@ static void demod_task(void *arg)
     demod_stream_t stream_state = {0};
     s_ctx.task_alive = true;
 #if DEMOD1090_PROFILE
-    unsigned peak_pressure=0, pressured_blocks=0;
+    unsigned pressured_blocks=0, high_blocks=0;
 #endif
     ESP_LOGI(TAG, "demod task up on core %d", (int)xPortGetCoreID());
 
@@ -852,8 +880,8 @@ static void demod_task(void *arg)
         size_t free_item = xRingbufferGetCurFreeSize(s_ctx.iq_ring);
         recovery_pressure = free_item < 32768u ? 2u : free_item < 65536u ? 1u : 0u;
 #if DEMOD1090_PROFILE
-        if(recovery_pressure>peak_pressure)peak_pressure=recovery_pressure;
         if(recovery_pressure)++pressured_blocks;
+        if(recovery_pressure==2u)++high_blocks;
 #endif
 
         /* Roll the consumed/dropped/sample counters in one locked section.     */
@@ -916,98 +944,23 @@ static void demod_task(void *arg)
         }
 #if DEMOD1090_PROFILE
         uint32_t prof_c3 = esp_cpu_get_cycle_count();
-        /* Accumulate and report once per second so the log is readable. The
-         * cycle CSR is per-core and monotonic; unsigned subtraction handles wrap. */
-        static uint64_t s_mag_cyc = 0, s_scan_cyc = 0, s_blocks = 0;
-        s_mag_cyc  += (uint32_t)(prof_c1 - prof_c0);
-        s_scan_cyc += (uint32_t)(prof_c3 - prof_c2);
-        if (++s_blocks >= 1220) { /* ~10 s at 2 MS/s / 32 KiB URBs */
-            ESP_LOGI(TAG, "PROFILE/blk: magnitude=%llu cyc  preamble-scan=%llu cyc  (n=%llu)",
-                     (unsigned long long)(s_mag_cyc / s_blocks),
-                     (unsigned long long)(s_scan_cyc / s_blocks),
-                     (unsigned long long)s_blocks);
+        /* Publish numeric totals only. Reporting belongs to Core 1. */
+        static unsigned profile_count;
+        static uint64_t mag_cycles,scan_cycles;
+        mag_cycles+=(uint32_t)(prof_c1-prof_c0);
+        scan_cycles+=(uint32_t)(prof_c3-prof_c2);
+        if(++profile_count>=128u){
+            unsigned watermark=(unsigned)uxTaskGetStackHighWaterMark(NULL);
             stats_lock();
-            static uint64_t prev_unknown_df[32],prev_quality[4],prev_level[4],prev_symbol[4];
-            static uint64_t prev_header,prev_noise,prev_direct;
-            uint32_t ud[32],uq[4],ul[4],us[4];
-            for(unsigned k=0;k<32u;++k){
-                uint64_t x=s_ctx.stats.unknown_df[k];
-                ud[k]=(uint32_t)(x>=prev_unknown_df[k]?x-prev_unknown_df[k]:x);
-                prev_unknown_df[k]=x;
-            }
-            for(unsigned k=0;k<4u;++k){
-                uint64_t q=s_ctx.stats.unknown_quality[k],l=s_ctx.stats.unknown_level[k],z=s_ctx.stats.unknown_symbol[k];
-                uq[k]=(uint32_t)(q>=prev_quality[k]?q-prev_quality[k]:q);
-                ul[k]=(uint32_t)(l>=prev_level[k]?l-prev_level[k]:l);
-                us[k]=(uint32_t)(z>=prev_symbol[k]?z-prev_symbol[k]:z);
-                prev_quality[k]=q;prev_level[k]=l;prev_symbol[k]=z;
-            }
-            uint64_t hh=s_ctx.stats.header_recovered,nn=s_ctx.stats.noise_recovery_skipped,dd=s_ctx.stats.df11_direct;
-            uint32_t hdr=(uint32_t)(hh>=prev_header?hh-prev_header:hh);
-            uint32_t noise=(uint32_t)(nn>=prev_noise?nn-prev_noise:nn);
-            uint32_t direct=(uint32_t)(dd>=prev_direct?dd-prev_direct:dd);
-            prev_header=hh;prev_noise=nn;prev_direct=dd;
-            uint64_t unknown_total=s_ctx.stats.candidates_unknown_icao;
-            uint64_t phase_total = s_ctx.stats.phase_recovered;
-            uint64_t crc_total = s_ctx.stats.crc_recovered;
-            uint64_t reference_total = s_ctx.stats.reference_preambles;
-            uint64_t reference_valid = s_ctx.stats.reference_valid;
-            uint64_t weak_total = s_ctx.stats.weak_recovered;
-            uint64_t overlay_total = s_ctx.stats.df11_overlay;
-            uint64_t advanced_total=s_ctx.stats.advanced_recovered;
-            uint64_t split_total=s_ctx.stats.split_candidates;
-            uint64_t split_valid=s_ctx.stats.split_recovered;
-            uint64_t df_totals[32];
-            memcpy(df_totals, s_ctx.stats.validated_df, sizeof(df_totals));
+            s_ctx.stats.profile_mag_cycles+=mag_cycles;
+            s_ctx.stats.profile_scan_cycles+=scan_cycles;
+            s_ctx.stats.profile_blocks+=profile_count;
+            s_ctx.stats.pressure_blocks+=pressured_blocks;
+            s_ctx.stats.pressure_high_blocks+=high_blocks;
+            s_ctx.stats.stack_free_bytes=watermark;
             stats_unlock();
-            static uint64_t previous_recovery[9];
-            uint64_t recovery[9] = {phase_total,crc_total,reference_total,
-                                   reference_valid,weak_total,overlay_total,
-                                   advanced_total,split_total,split_valid};
-            uint64_t interval[9];
-            for (unsigned k=0;k<9u;++k) {
-                interval[k]=recovery[k]>=previous_recovery[k]
-                    ? recovery[k]-previous_recovery[k] : recovery[k];
-                previous_recovery[k]=recovery[k];
-            }
-            static uint64_t previous_unknown;
-            uint64_t unknown_window=unknown_total>=previous_unknown?
-                unknown_total-previous_unknown:unknown_total;
-            previous_unknown=unknown_total;
-            ESP_LOGI(TAG, "RECOVERY window: phase=%llu crc=%llu ref_pre=%llu ref_valid=%llu weak=%llu df11=%llu advanced=%llu split=%llu split_valid=%llu unknown_icao=%llu stack_free_bytes=%u pressure_peak=%u pressured_blocks=%u",
-                (unsigned long long)interval[0],(unsigned long long)interval[1],
-                (unsigned long long)interval[2],(unsigned long long)interval[3],
-                (unsigned long long)interval[4],(unsigned long long)interval[5],
-                (unsigned long long)interval[6],(unsigned long long)interval[7],
-                (unsigned long long)interval[8],(unsigned long long)unknown_window,
-                (unsigned)uxTaskGetStackHighWaterMark(NULL),peak_pressure,pressured_blocks);
-            peak_pressure=0;pressured_blocks=0;
-            ESP_LOGI(TAG,"ACQUISITION window: unknown_df=0:%u,4:%u,5:%u,11:%u,16:%u,20:%u,21:%u score_bins=%u/%u/%u/%u level_bins=%u/%u/%u/%u header_delta_bins=%u/%u/%u/%u header_recovered=%u df11_direct=%u noise_skips=%u",
-                (unsigned)ud[0],(unsigned)ud[4],(unsigned)ud[5],(unsigned)ud[11],
-                (unsigned)ud[16],(unsigned)ud[20],(unsigned)ud[21],
-                (unsigned)uq[0],(unsigned)uq[1],(unsigned)uq[2],(unsigned)uq[3],
-                (unsigned)ul[0],(unsigned)ul[1],(unsigned)ul[2],(unsigned)ul[3],
-                (unsigned)us[0],(unsigned)us[1],(unsigned)us[2],(unsigned)us[3],
-                (unsigned)hdr,(unsigned)direct,(unsigned)noise);
-            static int64_t previous_us;
-            static uint64_t previous_df[32];
-            int64_t now_us = esp_timer_get_time();
-            if (previous_us && now_us > previous_us) {
-                double seconds = (now_us-previous_us)/1000000.0;
-                double rates[32];
-                double total_rate = 0;
-                for (unsigned df=0; df<32u; ++df) {
-                    rates[df] = df_totals[df] >= previous_df[df]
-                        ? (df_totals[df]-previous_df[df])/seconds : 0.0;
-                    total_rate += rates[df];
-                }
-                ESP_LOGI(TAG, "DF rates: elapsed=%.3fs total=%.2f DF0=%.2f DF4=%.2f DF5=%.2f DF11=%.2f DF16=%.2f DF17=%.2f DF18=%.2f DF20=%.2f DF21=%.2f",
-                    seconds,total_rate,rates[0],rates[4],rates[5],rates[11],
-                    rates[16],rates[17],rates[18],rates[20],rates[21]);
-            }
-            previous_us = now_us;
-            memcpy(previous_df, df_totals, sizeof(previous_df));
-            s_mag_cyc = s_scan_cyc = s_blocks = 0;
+            profile_count=0;mag_cycles=0;scan_cycles=0;
+            pressured_blocks=0;high_blocks=0;
         }
 #endif
     }

@@ -67,6 +67,14 @@ typedef struct {
     uint64_t header_recovered;
     uint64_t noise_recovery_skipped;
     uint64_t df11_direct;
+    uint64_t profile_mag_cycles;
+    uint64_t profile_scan_cycles;
+    uint64_t profile_blocks;
+    uint64_t pressure_blocks;
+    uint64_t pressure_high_blocks;
+    uint32_t stack_free_bytes;
+    uint64_t frame_contrast_valid[4];
+    uint64_t frame_contrast_rejected[4];
     uint64_t validated_df[32];
     uint64_t frames_emitted;
     uint64_t frames_56bit;
