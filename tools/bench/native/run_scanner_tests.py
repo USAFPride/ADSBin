@@ -68,6 +68,7 @@ static const uint8_t fixture[14] = {
     FIXTURE_BYTES
 };
 
+static unsigned recovery_pressure;
 static uint64_t sliced_bits;
 static unsigned emitted;
 static unsigned invalid;
@@ -809,6 +810,13 @@ int main(void)
                 ref_data,&ref_bits,&ref_signal,&ref_weak),
             "Reference noise rejection");
 
+    background(m,1024);
+    inject(m,80,fixture);
+    recovery_pressure=2;
+    reset_results();
+    run_scan(m,1024,true);
+    require(emitted==1 && recovered==1,"Clean frame under recovery pressure");
+    recovery_pressure=0;
     puts("Scanner regression: PASS");
 
     return 0;

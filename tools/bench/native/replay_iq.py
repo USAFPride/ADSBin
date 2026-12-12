@@ -89,13 +89,19 @@ def main():
         work=Path(tmp)
         src=work/"replay.c"
         src.write_text(prefix+"\n"+scanner.group(0)+"\n"+DRIVER,encoding="utf-8")
-        for recovery in ("0","1"):
+        for label,recovery,primary,two in (
+            ("baseline","0","0","0"),
+            ("reference fallback","1","0","0"),
+            ("reference primary","1","1","0"),
+            ("reference + two bit","1","0","1"),
+        ):
             exe=work/("replay.exe" if os.name=="nt" else "replay")
             subprocess.run([gcc,"-std=c11","-O2","-DADSBIN_REFERENCE_RECOVERY="+recovery,
+                "-DADSBIN_REFERENCE_PRIMARY="+primary,"-DADSBIN_TWO_BIT_RECOVERY="+two,
                 "-I",str(DEMOD),"-I",str(COMMON/"include"),str(src),
                 str(DEMOD/"demod1090_core.c"),str(COMMON/"modes_crc.c"),
                 "-lm","-o",str(exe)],check=True)
-            print("reference recovery="+recovery,flush=True)
+            print(label,flush=True)
             subprocess.run([str(exe),str(recording)],check=True)
 if __name__=="__main__":
     main()

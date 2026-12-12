@@ -1086,6 +1086,7 @@ static bool push_iq_block(usb_rtlsdr_dev_t *d, const uint8_t *src, uint32_t n_by
      * consumer can read both from one item. */
     const size_t need = sizeof(iq_block_t) + n_bytes;
 
+    const uint32_t sequence = ++d->block_seq;
     void *slot = NULL;
     if (xRingbufferSendAcquire(d->iq_ring, &slot, need, RTLSDR_RING_NOWAIT) != pdTRUE
         || slot == NULL) {
@@ -1098,7 +1099,7 @@ static bool push_iq_block(usb_rtlsdr_dev_t *d, const uint8_t *src, uint32_t n_by
     iq_block_t *blk = (iq_block_t *)slot;
     blk->samples      = (const uint8_t *)slot + sizeof(iq_block_t);
     blk->n_bytes      = n_bytes;
-    blk->seq          = ++d->block_seq;      /* hot-path-private monotonic seq.  */
+    blk->seq          = sequence; /* Includes dropped producer blocks. */
     blk->t_capture_us = t_cap;
     blk->sample_index = sample_index;
     blk->sample_clock_valid = !d->mlat_clock_invalid;
@@ -1214,8 +1215,8 @@ static void bulk_in_cb(usb_transfer_t *xfer)
                                      (uint32_t)(adsbin_now_us() - now) : 0u;
 
         /* Roll the throughput + overflow counters in one short locked section.
-         * total_bytes/total_blocks count what actually reached the ring (matches
-         * iq_block_t.seq on the consumer side); overflow_drops counts the rest.
+         * total_bytes/total_blocks count delivered blocks; sequence and sample
+         * index include dropped blocks. overflow_drops counts the rest.
          * The hot path only ever increments; readers are the slow status task. */
         lock();
         d->stats.total_bytes    += bytes_here;

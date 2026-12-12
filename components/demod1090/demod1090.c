@@ -135,6 +135,9 @@ static inline void stats_unlock(void)
  *  maps to ~65535, giving the correlation sums the widest dynamic range without
  *  overflowing a uint16 per sample.
  * ═══════════════════════════════════════════════════════════════════════════ */
+static uint16_t mag_row[256];
+static uint8_t mag_col[256];
+
 static esp_err_t build_mag_lut(void)
 {
     /* 32 KiB — allocate from internal RAM so the Core-0 hot loop never eats a */
@@ -154,6 +157,11 @@ static esp_err_t build_mag_lut(void)
     const double max_mag = sqrt(max_i * max_i + max_q * max_q);
     const double scale  = 65535.0 / max_mag;
 
+    for (unsigned v=0;v<256u;++v) {
+        unsigned folded=(v ^ ((v>>7)-1u)) & 127u;
+        mag_row[v]=(uint16_t)(folded<<7);
+        mag_col[v]=(uint8_t)folded;
+    }
     /* Fill every (I,Q) combination once. This is the only sqrt-per-sample we   */
     /* will ever pay — the hot loop is pure table loads after this.             */
     for (int i = 0; i < 128; ++i) {
@@ -200,9 +208,7 @@ static uint32_t block_to_magnitude(const uint8_t *iq, uint32_t n_bytes)
         const uint8_t q_byte = iq[(s << 1) + 1];    /* Q sample */
         /* Fold each unsigned sample about 127.5: 127/128 -> 0,
          * 0/255 -> 127. Exact symmetry, same full-scale normalization. */
-        const uint32_t i = (i_byte ^ ((i_byte >> 7) - 1u)) & 127u;
-        const uint32_t q = (q_byte ^ ((q_byte >> 7) - 1u)) & 127u;
-        out[s] = lut[(i << 7) | q];
+        out[s] = lut[mag_row[i_byte] | mag_col[q_byte]];
     }
     return n_samples;
 }
@@ -299,6 +305,8 @@ static void emit_frame(const uint8_t *data, int len_bytes, uint8_t score,
  *  @param block_t_us   capture time of the block's first sample
  *  @param rate_hz      sample rate (to map a sample offset back to a timestamp)
  * ═══════════════════════════════════════════════════════════════════════════ */
+static unsigned recovery_pressure; /* DSP-task owned, 0..2 */
+
 static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
                               int64_t block_t_us, uint32_t rate_hz,
                               uint64_t first_pair, bool sample_clock_valid,
@@ -353,13 +361,14 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
         : n - short_span;
 
     /* At most one recovery attempt per 128 input samples. */
-    uint32_t phase_budget = n / 128u;
-    uint32_t reference_budget = n / 256u;
-    uint32_t repair_budget = n / 128u;
-    uint32_t weak_budget = n / 128u;
+    unsigned shift=recovery_pressure;
+    uint32_t phase_budget = (n / 128u) >> shift;
+    uint32_t reference_budget = (n / 256u) >> shift;
+    uint32_t repair_budget = (n / 128u) >> shift;
+    uint32_t weak_budget = (n / 128u) >> shift;
 #if ADSBIN_REFERENCE_RECOVERY
-    uint32_t advanced_budget = n / 128u;
-    uint32_t split_budget = n / 512u;
+    uint32_t advanced_budget = (n / 128u) >> shift;
+    uint32_t split_budget = shift ? 0u : n / 512u;
     uint64_t local_advanced = 0, local_split = 0, local_split_valid = 0;
 #endif
     uint32_t j = 0;
@@ -381,7 +390,8 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
              m[j+2u] <= m[j+3u] || m[j+7u] <= m[j+8u] ||
              m[j+8u] >= m[j+9u])) {
 #if ADSBIN_REFERENCE_RECOVERY
-            if (split_budget && n-j>=240u &&
+            if (split_budget && m[j]>512u && m[j+1u]>512u &&
+                m[j]>m[j+4u] && m[j+1u]>m[j+4u] && n-j>=240u &&
                 (uint32_t)m[j]+m[j+1u] > 3u*(uint32_t)m[j+4u]+1024u &&
                 (uint32_t)m[j+2u]+m[j+3u] > 3u*(uint32_t)m[j+5u]+1024u &&
                 demod1090_core_split_preamble(m,n,j,&score,&level)) {
@@ -447,10 +457,23 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
 #endif
 
         uint8_t data[MODES_LONG_BYTES];
-        int got = slice_bits(m, n, j,
+        bool primary_valid=false;
+#if ADSBIN_REFERENCE_PRIMARY
+        if (rate_hz==2000000u && !recovery_pressure) {
+            unsigned bits=0;
+            uint16_t signal=0,weakest=0;
+            if (demod1090_core_reference_slice(m,n,j,false,data,&bits,&signal,&weakest) &&
+                bits==112u && (data[0]>>3)==17u &&
+                adsbin_modes_crc_es_valid(data,14u)) {
+                uint32_t addr=((uint32_t)data[1]<<16)|((uint32_t)data[2]<<8)|data[3];
+                primary_valid=modes_icao_known(&icao_cache,addr,rx_us);
+            }
+        }
+#endif
+        int got = primary_valid ? 112 : slice_bits(m, n, j,
             rate_hz == 2000000u ? 5 : MODES_LONG_BITS, data);
         unsigned frame_len = got >= 5 ? modes_transport_length(data[0] >> 3) : 0u;
-        if (frame_len && rate_hz == 2000000u)
+        if (!primary_valid && frame_len && rate_hz == 2000000u)
             got = slice_bits(m, n, j, (int)(frame_len * 8u), data);
         unsigned failure = got < 5 ? 1u : !frame_len ? 2u :
             got < (int)(frame_len * 8u) ? 1u : 3u;
@@ -571,6 +594,34 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
             }
         }
 #endif
+#if ADSBIN_TWO_BIT_RECOVERY
+        if (!valid && failure==3u && frame_len==14u && (data[0]>>3)==17u &&
+            rate_hz==2000000u && !recovery_pressure && repair_budget) {
+            --repair_budget;
+            uint32_t addr=((uint32_t)data[1]<<16)|((uint32_t)data[2]<<8)|data[3];
+            if (modes_icao_known(&icao_cache,addr,rx_us)) {
+                unsigned first=112u,second=112u;
+                uint32_t best=UINT32_MAX,next=UINT32_MAX,sum=0;
+                for(unsigned b=0;b<112u;++b){
+                    const uint16_t *p=m+j+16u+2u*b;
+                    uint32_t d=p[0]>p[1]?p[0]-p[1]:p[1]-p[0];
+                    sum+=d;
+                    if(b<32u)continue;
+                    if(d<best){next=best;second=first;best=d;first=b;}
+                    else if(d<next){next=d;second=b;}
+                }
+                if(first<112u && second<112u && next<256u &&
+                   next*4u<=level && sum>=112u*2550u){
+                    uint8_t a=(uint8_t)(1u<<(7u-(first&7u)));
+                    uint8_t b=(uint8_t)(1u<<(7u-(second&7u)));
+                    data[first>>3]^=a; data[second>>3]^=b;
+                    if(adsbin_modes_crc_es_valid(data,14u)){
+                        valid=true;++local_crc_recovered;
+                    }else{data[first>>3]^=a;data[second>>3]^=b;}
+                }
+            }
+        }
+#endif
         if (!valid) {
             if (failure == 1u) ++local_incomplete;
             else if (failure == 2u) ++local_unsupported;
@@ -674,8 +725,10 @@ static void demod_task(void *arg)
         /* context (not function statics) so a stop()/start() cycle starts fresh*/
         /* and never reports a phantom gap across the restart boundary.         */
         uint64_t dropped = 0;
-        if (s_ctx.have_seq && blk_seq > s_ctx.last_seq + 1) {
-            dropped = (uint64_t)(blk_seq - s_ctx.last_seq - 1);
+        if (s_ctx.have_seq) {
+            uint32_t distance = blk_seq - s_ctx.last_seq;
+            if (distance > 1u && distance < 0x80000000u)
+                dropped = distance - 1u;
         }
         s_ctx.last_seq = blk_seq;
         s_ctx.have_seq = true;
@@ -695,6 +748,8 @@ static void demod_task(void *arg)
         /* Return the ring item NOW — we have copied everything we need into the*/
         /* scratch magnitude buffer and never retain the borrowed samples.      */
         vRingbufferReturnItem(s_ctx.iq_ring, item);
+        size_t free_item = xRingbufferGetCurFreeSize(s_ctx.iq_ring);
+        recovery_pressure = free_item < 32768u ? 2u : free_item < 65536u ? 1u : 0u;
 
         /* Roll the consumed/dropped/sample counters in one locked section.     */
         stats_lock();
@@ -797,10 +852,10 @@ static void demod_task(void *arg)
                      (unsigned long long)interval[3],
                      (unsigned long long)interval[4],
                      (unsigned long long)interval[5]);
-            ESP_LOGI(TAG, "REFERENCE window: recovered=%llu split_candidates=%llu split_valid=%llu stack_free_bytes=%u",
+            ESP_LOGI(TAG, "REFERENCE window: recovered=%llu split_candidates=%llu split_valid=%llu stack_free_bytes=%u recovery_pressure=%u",
                 (unsigned long long)interval[6],(unsigned long long)interval[7],
                 (unsigned long long)interval[8],
-                (unsigned)uxTaskGetStackHighWaterMark(NULL));
+                (unsigned)uxTaskGetStackHighWaterMark(NULL),recovery_pressure);
             static int64_t previous_us;
             static uint64_t previous_df[32];
             int64_t now_us = esp_timer_get_time();
