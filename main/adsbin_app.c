@@ -74,6 +74,7 @@
 #ifdef CONFIG_ADSBIN_REMOTE_WIREGUARD
 #include "remote_wireguard.h"
 #endif      // open SoftAP on the on-board C6 (esp-hosted, S10)
+#include "esp_timer.h"
 #include "status.h"         // LEDs + temperature watchdog
 
 /// Log tag for the application core.
@@ -97,19 +98,31 @@ static void rf_diag_task(void *arg)
     (void)arg;
     usb_rtlsdr_stats_t prev_usb = {0};
     demod1090_stats_t prev_demod = {0};
+    int64_t previous_us = 0;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(10000));
         usb_rtlsdr_stats_t u = {0};
         demod1090_stats_t d = {0};
         if (usb_rtlsdr_get_stats(&u) != ESP_OK) continue;
         demod1090_get_stats(&d);
+        int64_t now_us = esp_timer_get_time();
+        if (!previous_us || now_us <= previous_us ||
+            d.frames_validated < prev_demod.frames_validated ||
+            u.total_bytes < prev_usb.total_bytes) {
+            prev_usb = u;
+            prev_demod = d;
+            previous_us = now_us;
+            continue;
+        }
+        double elapsed = (now_us-previous_us)/1000000.0;
         ESP_LOGW("rf_diag",
-                 "SPS=%lu CAL_SPS=%lu USB_blocks/10s=%llu USB_bytes/10s=%llu "
-                 "USB_drops/10s=%llu DSP_blocks/10s=%llu DSP_drops/10s=%llu "
-                 "DSP_samples/10s=%llu PRE/10s=%llu FRM/10s=%llu "
-                 "INCOMPLETE/10s=%llu UNSUPPORTED/10s=%llu "
-                 "CRCFAIL/10s=%llu VALID/10s=%llu QDROP/10s=%llu "
+                 "elapsed=%.3fs VALID/sec=%.2f SPS=%lu CAL_SPS=%lu USB_blocks/window=%llu USB_bytes/window=%llu "
+                 "USB_drops/window=%llu DSP_blocks/window=%llu DSP_drops/window=%llu "
+                 "DSP_samples/window=%llu PRE/window=%llu FRM/window=%llu "
+                 "INCOMPLETE/window=%llu UNSUPPORTED/window=%llu "
+                 "CRCFAIL/window=%llu VALID/window=%llu QDROP/window=%llu "
                  "IQ_I=[%u,%u] IQ_Q=[%u,%u] IQ_pairs=%lu",
+                 elapsed, (d.frames_validated-prev_demod.frames_validated)/elapsed,
                  (unsigned long)u.measured_sps,
                  (unsigned long)u.mlat_cal_rate_sps,
                  (unsigned long long)(u.total_blocks - prev_usb.total_blocks),
@@ -137,10 +150,11 @@ static void rf_diag_task(void *arg)
         const uint64_t sampled = u.urb_prestats_samples - prev_usb.urb_prestats_samples;
         const uint64_t prestats_us = u.urb_prestats_sum_us - prev_usb.urb_prestats_sum_us;
         ESP_LOGW("usb_perf",
-                 "URB/10s=%llu USB_input_B/10s=%llu SHORT/10s=%llu "
-                 "GAP_avg_us=%llu GAP_max_seen_us=%lu GAP_over12ms/10s=%llu "
-                 "GAP_over100ms/10s=%llu PRESTATS_avg_us=%llu PRESTATS_max_seen_us=%lu "
-                 "PRESTATS_n/10s=%llu RESUBMIT_fail/10s=%llu",
+                 "elapsed=%.3fs URB/window=%llu USB_input_B/window=%llu SHORT/window=%llu "
+                 "GAP_avg_us=%llu GAP_max_seen_us=%lu GAP_over12ms/window=%llu "
+                 "GAP_over100ms/window=%llu PRESTATS_avg_us=%llu PRESTATS_max_seen_us=%lu "
+                 "PRESTATS_n/window=%llu RESUBMIT_fail/window=%llu",
+                 elapsed,
                  (unsigned long long)completed,
                  (unsigned long long)(u.urb_input_bytes - prev_usb.urb_input_bytes),
                  (unsigned long long)(u.urb_short_transfers - prev_usb.urb_short_transfers),
@@ -154,6 +168,7 @@ static void rf_diag_task(void *arg)
                  (unsigned long long)(u.urb_submit_failures - prev_usb.urb_submit_failures));
         prev_usb = u;
         prev_demod = d;
+        previous_us = now_us;
     }
 }
 

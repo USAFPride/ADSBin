@@ -53,7 +53,7 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 <div class="operational-heading"><h2>ADSBin</h2><span id="overallHealth" class="state">Checking…</span></div>
 <div class="operational-grid">
 <div><div class="metric-label">Aircraft tracked</div><div class="metric-value" id="aircraft">—</div></div>
-<div><div class="metric-label">Messages/sec</div><div class="metric-value" id="messageRate">—</div><div class="small">Accepted messages</div></div>
+<div><div class="metric-label">Messages/sec</div><div class="metric-value" id="messageRate">—</div><div class="small">All validated Mode S formats</div></div>
 <div><div class="metric-label">Maximum range since boot</div><div class="metric-value" id="maxRange">—</div></div>
 <div><div class="metric-label">ESP32 chip temperature</div><div class="metric-value" id="temp">—</div><div class="small" id="tempF">—</div><div class="small" id="tempState">Unavailable</div></div>
 </div>
@@ -83,6 +83,10 @@ stroke-linejoin="round" aria-hidden="true">
 <div class="metric-value" id="rfValidatedRate">&#8212;</div>
 </div>
 <div>
+<div class="metric-label">ADS-B messages/sec</div>
+<div class="metric-value" id="rfAdsbRate">&#8212;</div>
+</div>
+<div>
 <div class="metric-label">Validation yield</div>
 <div class="metric-value" id="rfValidationYield">&#8212;</div>
 </div>
@@ -94,7 +98,8 @@ stroke-linejoin="round" aria-hidden="true">
 <div class="service-row"><span>Incomplete candidates</span><span id="rfIncomplete">&#8212;</span></div>
 <div class="service-row"><span>Frames queued</span><span id="rfQueued">&#8212;</span></div>
 <div class="service-row"><span>Frame queue drops</span><span id="rfQueueDrops">&#8212;</span></div>
-<p class="small">Cumulative counters since receiver initialization.
+<p class="small" id="rfWindow">Collecting recent statistics…</p>
+<p class="small">Counts cover the recent measurement window, not receiver lifetime.
 Unsupported candidates may include genuine Mode S formats
 that are not yet enabled. Validation yield is not RF reception
 efficiency.</p>
@@ -891,10 +896,7 @@ $('mlatToggle').addEventListener('click',async()=>{
   if(authenticated)refresh();
  }
 });
-let previousMessageSample=null;
-
-let previousRfSample=null;
-
+let rfHistory=[];
 const rfFields={
  rfPreambles:'preambles',
  rfValidated:'frames_validated',
@@ -904,53 +906,44 @@ const rfFields={
  rfQueued:'frames',
  rfQueueDrops:'frame_queue_drops'
 };
-
+const rfKeys=[...Object.values(rfFields),'adsb_validated'];
 function rfCounterValid(value){
  return Number.isSafeInteger(value)&&value>=0;
 }
-
 function resetRfValidation(){
- previousRfSample=null;
- for(const id of Object.keys(rfFields)){
+ rfHistory=[];
+ for(const id of [...Object.keys(rfFields),'rfValidatedRate','rfAdsbRate','rfValidationYield','messageRate']){
   $(id).textContent='\u2014';
  }
- $('rfValidatedRate').textContent='\u2014';
- $('rfValidationYield').textContent='\u2014';
+ $('rfWindow').textContent='Collecting recent statistics…';
 }
-
 function renderRfValidation(d){
-
- for(const [id,key] of Object.entries(rfFields)){
-  $(id).textContent=rfCounterValid(d[key])
-   ?fmt(d[key]):'\u2014';
+ if(!Number.isFinite(d.uptime_ms)||d.uptime_ms<0||
+    !rfKeys.every(k=>rfCounterValid(d[k]))){
+  resetRfValidation();return;
  }
-
- const validCount=rfCounterValid(d.frames_validated);
- const validPreambles=rfCounterValid(d.preambles);
-
- $('rfValidationYield').textContent=
-  validCount&&validPreambles&&d.preambles>0&&
-  d.frames_validated<=d.preambles
-  ?(100*d.frames_validated/d.preambles).toFixed(2)+'%'
-  :'\u2014';
-
- const validSample=validCount&&
-  Number.isFinite(d.uptime_ms)&&d.uptime_ms>=0;
-
- const prior=previousRfSample;
-
- $('rfValidatedRate').textContent=
-  validSample&&prior&&d.uptime_ms>prior.ms&&
-  d.frames_validated>=prior.count
-  ?Math.round(
-    (d.frames_validated-prior.count)*1000/
-    (d.uptime_ms-prior.ms)
-   ).toLocaleString()
-  :'\u2014';
-
- previousRfSample=validSample
-  ?{ms:d.uptime_ms,count:d.frames_validated}
-  :null;
+ const sample={ms:d.uptime_ms};
+ for(const k of rfKeys)sample[k]=d[k];
+ const last=rfHistory[rfHistory.length-1];
+ if(last&&(sample.ms<last.ms||sample.ms-last.ms>15000||
+    rfKeys.some(k=>sample[k]<last[k])))resetRfValidation();
+ else if(last&&sample.ms===last.ms)return;
+ rfHistory.push(sample);
+ // With 3-second polling, keep the oldest point still within 10.5 seconds.
+ // Report the true interval rather than extrapolating counts.
+ while(rfHistory.length>1&&sample.ms-rfHistory[0].ms>10500)rfHistory.shift();
+ const prior=rfHistory[0],seconds=(sample.ms-prior.ms)/1000;
+ if(seconds<=0)return;
+ const delta=k=>sample[k]-prior[k];
+ for(const [id,key] of Object.entries(rfFields))$(id).textContent=fmt(delta(key));
+ const rate=(delta('frames_validated')/seconds).toFixed(1);
+ $('rfValidatedRate').textContent=rate;
+ $('messageRate').textContent=rate;
+ $('rfAdsbRate').textContent=(delta('adsb_validated')/seconds).toFixed(1);
+ $('rfValidationYield').textContent=delta('preambles')>0&&
+  delta('frames_validated')<=delta('preambles')
+  ?(100*delta('frames_validated')/delta('preambles')).toFixed(2)+'%':'\u2014';
+ $('rfWindow').textContent='Last '+seconds.toFixed(1)+' seconds';
 }
 
 function serviceStatus(id,tone,label){
@@ -962,7 +955,6 @@ function serviceStatus(id,tone,label){
 function dashboardUnavailable(){
  resetRfValidation();
  if(!$('map').hidden){clearAircraftMapSnapshot();$('mapStatus').textContent='Receiver status unavailable.';}
- previousMessageSample=null;
  wgSupported=false;$('wgEnable').disabled=true;$('wgRuntimeStatus').textContent='Status unavailable';
   for(const id of ['receiverHealth','wifiHealth','wgHealth','beastHealth','dashboardMlat'])serviceStatus(id,'muted','Unknown');
  $('overallHealth').className='state';$('overallHealth').textContent='Status unavailable';
@@ -1003,11 +995,6 @@ async function refresh(){
   }
   const days=Math.floor(d.uptime_s/86400);
   $('uptime').textContent=(days?days+'d ':'')+Math.floor(d.uptime_s%86400/3600)+'h '+Math.floor(d.uptime_s%3600/60)+'m';
-  const validSample=Number.isFinite(d.accepted_messages)&&Number.isFinite(d.uptime_ms);
-  const prior=previousMessageSample;
-  $('messageRate').textContent=validSample&&prior&&d.uptime_ms>prior.ms&&d.accepted_messages>=prior.count?
-    Math.round((d.accepted_messages-prior.count)*1000/(d.uptime_ms-prior.ms)):'—';
-  previousMessageSample=validSample?{ms:d.uptime_ms,count:d.accepted_messages}:null;
   renderRfValidation(d);
   $('maxRange').textContent=Number.isFinite(d.peak_range_nm)?d.peak_range_nm.toFixed(0)+' NM':'—';
   serviceStatus('receiverHealth',!d.usb_present?'bad':!d.streaming?'bad':d.pll_locked===false?'bad':d.pll_locked!==true?'warn':'good',

@@ -1,0 +1,25 @@
+// Run: node tools/bench/native/test_rf_window.js
+const fs=require('node:fs');
+const assert=require('node:assert/strict');
+const vm=require('node:vm');
+const html=fs.readFileSync(require('node:path').join(__dirname,'../../../components/web_ui/index.html'),'utf8');
+const start=html.indexOf('let rfHistory=[];');
+const end=html.indexOf('function serviceStatus(',start);
+assert(start>=0&&end>start);
+const nodes={};
+const ctx=vm.createContext({$:id=>nodes[id]||(nodes[id]={textContent:''}),fmt:String});
+vm.runInContext(html.slice(start,end),ctx);
+const sample=(ms,n)=>({uptime_ms:ms,preambles:n*10,frames_validated:n,adsb_validated:Math.floor(n/2),candidates_unsupported_df:n*5,candidates_crc_failed:n*4,candidates_incomplete:0,frames:n,frame_queue_drops:0});
+const send=(ms,n)=>ctx.renderRfValidation(sample(ms,n));
+send(1000,1000);send(4000,1060);send(7000,1120);send(10000,1180);send(13000,1240);
+assert.equal(nodes.messageRate.textContent,'20.0');
+assert.equal(nodes.rfAdsbRate.textContent,'10.0');
+assert.equal(nodes.rfValidated.textContent,'180');
+assert.equal(nodes.rfWindow.textContent,'Last 9.0 seconds');
+assert.equal(nodes.rfValidationYield.textContent,'10.00%');
+send(500,3);assert.equal(nodes.messageRate.textContent,'—');
+send(3500,63);assert.equal(nodes.messageRate.textContent,'20.0');
+send(40000,100);assert.equal(nodes.messageRate.textContent,'—');
+send(43000,100);assert.equal(nodes.messageRate.textContent,'0.0');
+ctx.resetRfValidation();assert.equal(nodes.rfValidated.textContent,'—');
+console.log('Rolling RF window regression: PASS');

@@ -219,6 +219,7 @@ esp_err_t web_ui_status_get(httpd_req_t *req)
        "\"candidates_unsupported_df\":%llu,"
        "\"candidates_crc_failed\":%llu,"
        "\"frames_validated\":%llu,"
+       "\"adsb_validated\":%llu,"
        "\"frame_queue_drops\":%llu,"
        "\"temperature_c\":%s,\"access_point\":%s,\"station_connected\":%s,"
        "\"station_connecting\":%s,\"station_ip\":\"%s\",\"station_rssi\":%d,"
@@ -256,6 +257,7 @@ esp_err_t web_ui_status_get(httpd_req_t *req)
        (unsigned long long)demod.candidates_unsupported_df,
        (unsigned long long)demod.candidates_crc_failed,
        (unsigned long long)demod.frames_validated,
+       (unsigned long long)(demod.validated_df[17] + demod.validated_df[18]),
        (unsigned long long)demod.queue_overflows,
        temp_json,
        wifi_link_is_up() ? "true" : "false",
