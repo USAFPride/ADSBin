@@ -66,6 +66,7 @@
 #include "demod1090.h"
 #include "demod1090_internal.h"
 #include "demod1090_core.h"
+#include "modes_crc.h"
 #include "adsbin_types.h"
 #include "adsbin_err.h"
 
@@ -309,8 +310,7 @@ static void process_magnitude(const uint16_t *m, uint32_t n,
     /* both the per-hit skip distance and the scan-window limit below.           */
     const uint32_t full_span =
         (uint32_t)(DEMOD_FULL_FRAME_US * (double)rate_hz / 1e6) + 4;
-    const uint32_t preamble_span =
-        (uint32_t)(DEMOD_PREAMBLE_US * (double)rate_hz / 1e6);
+
     const uint32_t short_span =
         (uint32_t)((DEMOD_PREAMBLE_US + (double)MODES_SHORT_BITS * DEMOD_BIT_US)
                    * (double)rate_hz / 1e6) + 4;
@@ -422,41 +422,27 @@ static void process_magnitude(const uint16_t *m, uint32_t n,
         uint8_t data[MODES_LONG_BYTES];
         int got = slice_bits(m, n, j, MODES_LONG_BITS, data);
 
-        /* Default skip: at minimum step past the preamble so we never re-detect */
-        /* the same sync burst, even if this candidate slices to nothing usable. */
-        uint32_t advance = preamble_span;
-
-        /* Decide short vs long from the downlink format (data[0] >> 3). DF 0,  */
-        /* 4, 5, 11 are 56-bit; everything else (16,17,18,19,20,21,24) is 112.  */
-        /* This mirrors the Mode-S spec and lets the decoder skip re-checking.  */
-        if (got >= MODES_SHORT_BITS) {
-            const uint8_t df = (uint8_t)(data[0] >> 3);
-
-            /* Is this a 56-bit downlink format?                                */
-            bool is_short_df = (df == 0 || df == 4 || df == 5 || df == 11);
-
-            if (is_short_df) {
-                /* A genuine short frame: bytes [0..6] are the whole thing.     */
-                emit_frame(data, MODES_SHORT_BYTES, score, level, rx_us,
-                           beast_ticks, clock_valid);
-                advance = short_span;
-            } else if (got >= MODES_LONG_BITS) {
-                /* A long-format frame and we sliced all 112 bits — emit it.    */
-                emit_frame(data, MODES_LONG_BYTES, score, level, rx_us,
-                           beast_ticks, clock_valid);
-                advance = full_span;
-            } else {
-                /* A long-format candidate truncated by the block tail. Its     */
-                /* first 7 bytes are NOT a valid short frame, so we DROP it      */
-                /* rather than emit garbage; it will not be re-acquired from this*/
-                /* block. We still step past the preamble we consumed.          */
-                advance = short_span;
-            }
+        /*
+         * Reject unsupported, incomplete or parity-invalid candidates
+         * without skipping potentially valid preambles behind them.
+         *
+         * Only long DF17/18 frames are authorized at this stage.
+         * Additional Mode S formats require DF-specific validation.
+         */
+        if (got < MODES_LONG_BITS ||
+            !adsbin_modes_crc_es_valid(data, MODES_LONG_BYTES)) {
+            ++j;
+            continue;
         }
 
-        /* Jump past this frame's own samples so its PPM data is never mistaken  */
-        /* for the next preamble. advance is always >= one preamble.             */
-        j += advance;
+        emit_frame(data, MODES_LONG_BYTES, score, level,
+                   rx_us, beast_ticks, clock_valid);
+
+        /*
+         * Advance exactly past a validated frame at 2 MS/s.
+         * Retain the conservative geometry for other sample rates.
+         */
+        j += (rate_hz == 2000000u) ? 240u : full_span;
     }
 
     /* Fold the per-block preamble tally into the shared stats once.            */
