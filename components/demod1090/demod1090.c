@@ -172,7 +172,7 @@ static esp_err_t build_mag_lut(void)
  *  Magnitude conversion for one IQ block.
  *
  *  Walk the interleaved I,Q,I,Q… bytes and emit one magnitude per IQ pair into
- *  the reusable scratch buffer. The scratch grows on demand and is kept across
+ *  the reusable scratch buffer. The scratch is allocated once at init and reused across
  *  blocks so steady-state runs allocate nothing.
  *
  *  @return number of magnitude samples written, or 0 on alloc failure.
@@ -186,21 +186,10 @@ static uint32_t block_to_magnitude(const uint8_t *iq, uint32_t n_bytes)
         return 0;
     }
 
-    /* Grow the scratch buffer if this block is larger than any we have seen.   */
-    const uint32_t required =
-        n_samples + DEMOD_STREAM_TAIL;
-
-    if (required > s_ctx.mag_cap) {
-        uint16_t *grown = (uint16_t *)heap_caps_realloc(
-            s_ctx.mag, required * sizeof(uint16_t),
-            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        if (!grown) {
-            ESP_LOGE(TAG, "mag scratch realloc failed (%u samples)", (unsigned)n_samples);
-            return 0;
-        }
-        s_ctx.mag     = grown;
-        s_ctx.mag_cap = required;
-    }
+    /* Fixed allocation at init; malformed/oversized blocks are rejected. */
+    if ((n_bytes & 1u) || n_samples > DEMOD_MAX_IQ_PAIRS ||
+        n_samples + DEMOD_STREAM_TAIL > s_ctx.mag_cap)
+        return 0;
 
     /* The hot transform: two byte loads + one LUT load per output sample. The  */
     /* compiler unrolls this nicely; we keep locals to avoid repeated globals.  */
@@ -211,8 +200,8 @@ static uint32_t block_to_magnitude(const uint8_t *iq, uint32_t n_bytes)
         const uint8_t q_byte = iq[(s << 1) + 1];    /* Q sample */
         /* Fold each unsigned sample about 127.5: 127/128 -> 0,
          * 0/255 -> 127. Exact symmetry, same full-scale normalization. */
-        const uint32_t i = i_byte < 128u ? 127u-i_byte : i_byte-128u;
-        const uint32_t q = q_byte < 128u ? 127u-q_byte : q_byte-128u;
+        const uint32_t i = (i_byte ^ ((i_byte >> 7) - 1u)) & 127u;
+        const uint32_t q = (q_byte ^ ((q_byte >> 7) - 1u)) & 127u;
         out[s] = lut[(i << 7) | q];
     }
     return n_samples;
@@ -370,6 +359,8 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
     uint32_t weak_budget = n / 128u;
 #if ADSBIN_REFERENCE_RECOVERY
     uint32_t advanced_budget = n / 128u;
+    uint32_t split_budget = n / 512u;
+    uint64_t local_advanced = 0, local_split = 0, local_split_valid = 0;
 #endif
     uint32_t j = 0;
     while (j < scan_end) {
@@ -377,6 +368,9 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
         uint8_t  score = 0;
         uint16_t level = 0;
         bool reference_hit = false;
+#if ADSBIN_REFERENCE_RECOVERY
+        bool split_hit = false;
+#endif
 
         /*
          * Necessary condition of the 2 MS/s detector.
@@ -386,12 +380,28 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
             (m[j] <= m[j+1u] || m[j+1u] >= m[j+2u] ||
              m[j+2u] <= m[j+3u] || m[j+7u] <= m[j+8u] ||
              m[j+8u] >= m[j+9u])) {
-            ++j;
-            continue;
+#if ADSBIN_REFERENCE_RECOVERY
+            if (split_budget && n-j>=240u &&
+                (uint32_t)m[j]+m[j+1u] > 3u*(uint32_t)m[j+4u]+1024u &&
+                (uint32_t)m[j+2u]+m[j+3u] > 3u*(uint32_t)m[j+5u]+1024u &&
+                demod1090_core_split_preamble(m,n,j,&score,&level)) {
+                --split_budget;
+                ++local_split;
+                split_hit=true;
+            } else
+#endif
+            {
+                ++j;
+                continue;
+            }
         }
 
         /* Full preamble correlation. On a miss, step one sample and keep hunting.*/
-        if (!detect_preamble(m, n, j, &score, &level)) {
+        if (
+#if ADSBIN_REFERENCE_RECOVERY
+            !split_hit &&
+#endif
+            !detect_preamble(m, n, j, &score, &level)) {
             /* Both detectors share the pulse gate above. */
             if (rate_hz != 2000000u || !reference_budget ||
                 !demod1090_core_reference_preamble(m, n, j, &score, &level)) {
@@ -556,6 +566,7 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
                 if (valid) {
                     memcpy(data,candidate,len);
                     frame_len=len;
+                    ++local_advanced;
                 }
             }
         }
@@ -569,6 +580,9 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
         }
 
         ++local_validated;
+#if ADSBIN_REFERENCE_RECOVERY
+        if (split_hit) ++local_split_valid;
+#endif
         ++local_df[data[0] >> 3];
         if (reference_hit) ++local_reference_valid;
         if ((data[0] >> 3) == 11u) {
@@ -604,6 +618,11 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
         s_ctx.stats.reference_valid += local_reference_valid;
         s_ctx.stats.weak_recovered += local_weak_recovered;
         s_ctx.stats.df11_overlay += local_df11_overlay;
+#if ADSBIN_REFERENCE_RECOVERY
+        s_ctx.stats.advanced_recovered += local_advanced;
+        s_ctx.stats.split_candidates += local_split;
+        s_ctx.stats.split_recovered += local_split_valid;
+#endif
         for (unsigned df=0; df<32u; ++df)
             s_ctx.stats.validated_df[df] += local_df[df];
         stats_unlock();
@@ -754,14 +773,18 @@ static void demod_task(void *arg)
             uint64_t reference_valid = s_ctx.stats.reference_valid;
             uint64_t weak_total = s_ctx.stats.weak_recovered;
             uint64_t overlay_total = s_ctx.stats.df11_overlay;
+            uint64_t advanced_total=s_ctx.stats.advanced_recovered;
+            uint64_t split_total=s_ctx.stats.split_candidates;
+            uint64_t split_valid=s_ctx.stats.split_recovered;
             uint64_t df_totals[32];
             memcpy(df_totals, s_ctx.stats.validated_df, sizeof(df_totals));
             stats_unlock();
-            static uint64_t previous_recovery[6];
-            uint64_t recovery[6] = {phase_total,crc_total,reference_total,
-                                   reference_valid,weak_total,overlay_total};
-            uint64_t interval[6];
-            for (unsigned k=0;k<6u;++k) {
+            static uint64_t previous_recovery[9];
+            uint64_t recovery[9] = {phase_total,crc_total,reference_total,
+                                   reference_valid,weak_total,overlay_total,
+                                   advanced_total,split_total,split_valid};
+            uint64_t interval[9];
+            for (unsigned k=0;k<9u;++k) {
                 interval[k]=recovery[k]>=previous_recovery[k]
                     ? recovery[k]-previous_recovery[k] : recovery[k];
                 previous_recovery[k]=recovery[k];
@@ -774,6 +797,10 @@ static void demod_task(void *arg)
                      (unsigned long long)interval[3],
                      (unsigned long long)interval[4],
                      (unsigned long long)interval[5]);
+            ESP_LOGI(TAG, "REFERENCE window: recovered=%llu split_candidates=%llu split_valid=%llu stack_free_bytes=%u",
+                (unsigned long long)interval[6],(unsigned long long)interval[7],
+                (unsigned long long)interval[8],
+                (unsigned)uxTaskGetStackHighWaterMark(NULL));
             static int64_t previous_us;
             static uint64_t previous_df[32];
             int64_t now_us = esp_timer_get_time();
@@ -857,6 +884,18 @@ esp_err_t demod1090_init(const demod1090_config_t *cfg)
         return err;
     }
 
+    s_ctx.mag_cap = DEMOD_MAX_IQ_PAIRS + DEMOD_STREAM_TAIL;
+    s_ctx.mag = heap_caps_malloc(s_ctx.mag_cap * sizeof(uint16_t),
+        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!s_ctx.mag) {
+        heap_caps_free(s_ctx.mag_lut);
+        s_ctx.mag_lut = NULL;
+        s_ctx.mag_cap = 0;
+        vSemaphoreDelete(s_ctx.stats_mux);
+        s_ctx.stats_mux = NULL;
+        return ESP_ERR_NO_MEM;
+    }
+
     /* Counters start clean.                                                    */
     memset(&s_ctx.stats, 0, sizeof(s_ctx.stats));
 
@@ -891,7 +930,7 @@ esp_err_t demod1090_start(RingbufHandle_t iq_ring, QueueHandle_t out_frame_queue
     /* hard-real-time consumer of IQ, so we live on ADSBIN_CORE_DSP in prod.    */
     BaseType_t ok = xTaskCreatePinnedToCore(
         demod_task, "demod1090",
-        s_ctx.task_stack_size / sizeof(StackType_t),
+        s_ctx.task_stack_size,
         NULL, s_ctx.task_priority, &s_ctx.task,
         s_ctx.task_core_id);
 

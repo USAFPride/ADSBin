@@ -427,6 +427,8 @@ bool demod1090_core_reference_slice(const uint16_t *m, uint32_t n,
         uint32_t late=2u*((uint32_t)p[3]+p[10]);
         uint32_t leak=early>late ? early : late;
         if (!on || !leak) return false;
+        uint32_t imbalance=early>late ? early-late : late-early;
+        if (imbalance<on/32u && leak<on/2u) return false;
         memcpy(scratch,a,sizeof(scratch));
         uint32_t adjust=16384u*leak/(leak+on);
         uint32_t up=16384u+adjust,down=16384u-adjust;
@@ -473,4 +475,30 @@ bool demod1090_core_reference_slice(const uint16_t *m, uint32_t n,
     /* Reference average symbol-difference gate, on its approximately
      * full-scale 16-bit magnitude range. Applied only to new recovery. */
     return *signal>=1275u;
+}
+
+/* Strong split-pulse candidate: four two-sample pulse windows,
+ * with separated quiet windows. Only used by the experimental path. */
+bool demod1090_core_split_preamble(const uint16_t *m, uint32_t n,
+    uint32_t start, uint8_t *score, uint16_t *level)
+{
+    if (start>=n || n-start<240u) return false;
+    const uint16_t *p=m+start;
+    uint32_t quiet=p[4];
+    const unsigned qidx[]={5,11,12,13,14,15};
+    for(unsigned k=0;k<6u;++k) if(p[qidx[k]]>quiet) quiet=p[qidx[k]];
+    uint32_t threshold=quiet*3u+1024u;
+    const unsigned pos[]={0,2,7,9};
+    uint32_t sum=0;
+    for(unsigned k=0;k<4u;++k){
+        unsigned j=pos[k];
+        uint32_t x=p[j],y=p[j+1u],pair=x+y;
+        if(pair<threshold || x*4u<pair || y*4u<pair) return false;
+        sum+=pair;
+    }
+    uint32_t mean=sum/8u;
+    if(mean<=quiet) return false;
+    *level=(uint16_t)mean;
+    *score=(uint8_t)((mean-quiet)*255u/mean);
+    return true;
 }

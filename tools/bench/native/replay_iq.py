@@ -1,0 +1,101 @@
+"""Local A/B replay of unsigned interleaved 8-bit IQ at 2 MS/s.
+Usage: python tools/bench/native/replay_iq.py <local-file>
+No network access, decoded aircraft records or generated files in the repo.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from run_scanner_tests import ROOT, DEMOD, COMMON, PREFIX, FRAME
+
+DRIVER = r"""
+#include <math.h>
+#include <time.h>
+int main(int argc,char **argv)
+{
+    if(argc!=2)return 2;
+    FILE *f=fopen(argv[1],"rb");
+    if(!f)return 2;
+    static uint8_t iq[32768];
+    static uint16_t mag[16384+DEMOD_STREAM_TAIL];
+    static uint16_t lut[128*128];
+    for(unsigned i=0;i<128;++i)
+        for(unsigned q=0;q<128;++q)
+            lut[(i<<7)|q]=(uint16_t)(sqrt((i+0.5)*(i+0.5)+(q+0.5)*(q+0.5))
+                *65535.0/sqrt(2.0*127.5*127.5)+0.5);
+    demod_stream_t stream={0};
+    uint64_t pair=0;
+    uint32_t seq=0;
+    clock_t started=clock();
+    size_t bytes;
+    while((bytes=fread(iq,1,sizeof(iq),f))!=0){
+        if(bytes&1u){fclose(f);return 2;}
+        unsigned n=(unsigned)(bytes/2),prefix=stream.count;
+        memcpy(mag,stream.samples,prefix*sizeof(uint16_t));
+        for(unsigned k=0;k<n;++k){
+            unsigned i=(iq[2*k]^((iq[2*k]>>7)-1u))&127u;
+            unsigned q=(iq[2*k+1]^((iq[2*k+1]>>7)-1u))&127u;
+            mag[prefix+k]=lut[(i<<7)|q];
+        }
+        uint64_t origin=pair-prefix;
+        unsigned total=n+prefix;
+        unsigned consumed=process_magnitude(mag,total,(int64_t)(origin/2),
+            2000000u,origin,true,0,0,true);
+        demod_stream_save(&stream,mag,total,consumed,seq++,origin,
+            (int64_t)(origin/2),true);
+        pair+=n;
+    }
+    if(ferror(f)){fclose(f);return 2;}
+    fclose(f);
+    double seconds=pair/2000000.0;
+    printf("samples=%llu seconds=%.3f validated=%llu rate=%.3f adsb=%llu advanced=%llu split=%llu cpu_seconds=%.3f\n",
+        (unsigned long long)pair,seconds,
+        (unsigned long long)s_ctx.stats.frames_validated,
+        seconds?s_ctx.stats.frames_validated/seconds:0.0,
+        (unsigned long long)(s_ctx.stats.validated_df[17]+s_ctx.stats.validated_df[18]),
+        (unsigned long long)s_ctx.stats.advanced_recovered,
+        (unsigned long long)s_ctx.stats.split_recovered,
+        (double)(clock()-started)/CLOCKS_PER_SEC);
+    return 0;
+}
+"""
+def main():
+    if len(sys.argv)!=2:
+        raise SystemExit(__doc__)
+    recording=Path(sys.argv[1]).resolve(strict=True)
+    if not recording.is_file() or recording.stat().st_size%2:
+        raise SystemExit("Expected even-length raw unsigned IQ file")
+    gcc=os.environ.get("ADSBIN_HOST_CC") or shutil.which("gcc")
+    if not gcc:
+        candidate=Path(r"C:\msys64\ucrt64\bin\gcc.exe")
+        if candidate.exists():gcc=str(candidate)
+    if not gcc:raise SystemExit("Native GCC unavailable")
+    source=(DEMOD/"demod1090.c").read_text(encoding="utf-8")
+    scanner=re.search(r"^static uint32_t process_magnitude\(.*?^\}",source,re.M|re.S)
+    assert scanner
+    # Keep the actual scanner's dependencies and stats; replace the test
+    # callback (which retains 1024 frames) with a constant-memory sink.
+    prefix=PREFIX.replace("FIXTURE_BYTES",", ".join(f"0x{x:02x}" for x in FRAME))
+    a=prefix.index("static void emit_frame(")
+    b=prefix.index("static void reset_results(",a)
+    prefix=prefix[:a]+"""static void emit_frame(const uint8_t *d,int l,uint8_t s,
+        uint16_t v,int64_t u,uint64_t t,bool c)
+        {(void)d;(void)l;(void)s;(void)v;(void)u;(void)t;(void)c;}
+    """+prefix[b:]
+    with tempfile.TemporaryDirectory() as tmp:
+        work=Path(tmp)
+        src=work/"replay.c"
+        src.write_text(prefix+"\n"+scanner.group(0)+"\n"+DRIVER,encoding="utf-8")
+        for recovery in ("0","1"):
+            exe=work/("replay.exe" if os.name=="nt" else "replay")
+            subprocess.run([gcc,"-std=c11","-O2","-DADSBIN_REFERENCE_RECOVERY="+recovery,
+                "-I",str(DEMOD),"-I",str(COMMON/"include"),str(src),
+                str(DEMOD/"demod1090_core.c"),str(COMMON/"modes_crc.c"),
+                "-lm","-o",str(exe)],check=True)
+            print("reference recovery="+recovery,flush=True)
+            subprocess.run([str(exe),str(recording)],check=True)
+if __name__=="__main__":
+    main()

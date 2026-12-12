@@ -56,6 +56,9 @@ typedef struct {
     uint64_t reference_valid;
     uint64_t weak_recovered;
     uint64_t df11_overlay;
+    uint64_t advanced_recovered;
+    uint64_t split_candidates;
+    uint64_t split_recovered;
     uint64_t validated_df[32];
     uint64_t frames_emitted;
     uint64_t frames_56bit;

@@ -92,6 +92,7 @@ extern "C" {
  *  scale tone maps near 65535, preserving headroom for the correlation sums.
  * ─────────────────────────────────────────────────────────────────────────── */
 #define DEMOD_MAG_LUT_SIZE       (128 * 128)
+#define DEMOD_MAX_IQ_PAIRS       16384u
 
 /* ───────────────────────────────────────────────────────────────────────────
  *  The module-private singleton. One demodulator per firmware image; the public
@@ -112,7 +113,7 @@ typedef struct {
     /* ---- magnitude LUT (heap, 32 KiB) ---- */
     uint16_t *mag_lut;              /**< [128*128] folded I/Q → magnitude.        */
 
-    /* ---- per-block magnitude scratch (heap, grows to fit) ---- */
+    /* ---- per-block magnitude scratch (fixed at init) ---- */
     uint16_t *mag;                  /**< Magnitude buffer for the current block.  */
     uint32_t  mag_cap;             /**< Capacity of @c mag in samples.           */
 
