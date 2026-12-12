@@ -96,6 +96,17 @@ static const char *TAG = "adsbin";
 /* Bench RF diagnostics: run on Core 1, never in the USB/DSP hot path.
  * Actual input sample rate, ring drops, and I/Q range distinguish a USB
  * throughput problem from a flatline tuner or too-strict demodulator. */
+/* Fixed-size counters; independent of RF and Beast drops. */
+static _Atomic uint32_t local_offered,local_dropped,local_merged,local_errors;
+static _Atomic uint32_t local_queue_peak,local_ingest_peak_us,local_age_peak_us;
+static void local_peak(_Atomic uint32_t *peak,uint32_t value)
+{
+    uint32_t old=atomic_load_explicit(peak,memory_order_relaxed);
+    while(value>old && !atomic_compare_exchange_weak_explicit(peak,&old,value,
+        memory_order_relaxed,memory_order_relaxed)){}
+}
+static adsbin_pipeline_t s_pipeline;          /**< IQ ring + frame/msg queues.     */
+
 static void rf_diag_task(void *arg)
 {
     (void)arg;
@@ -252,16 +263,7 @@ static void rf_diag_task(void *arg)
  *  Singleton plumbing + the handles the glue tasks need. Built once in
  *  adsbin_app_init()/adsbin_app_start(); read-only thereafter from the tasks.
  * ─────────────────────────────────────────────────────────────────────────── */
-/* Fixed-size counters; independent of RF and Beast drops. */
-static _Atomic uint32_t local_offered,local_dropped,local_merged,local_errors;
-static _Atomic uint32_t local_queue_peak,local_ingest_peak_us,local_age_peak_us;
-static void local_peak(_Atomic uint32_t *peak,uint32_t value)
-{
-    uint32_t old=atomic_load_explicit(peak,memory_order_relaxed);
-    while(value>old && !atomic_compare_exchange_weak_explicit(peak,&old,value,
-        memory_order_relaxed,memory_order_relaxed)){}
-}
-static adsbin_pipeline_t s_pipeline;          /**< IQ ring + frame/msg queues.     */
+
 static traffic_handle_t  s_traffic;           /**< Traffic table instance.         */
 
 /* Safe snapshot for read-only web telemetry; traffic owns its own lock. */
