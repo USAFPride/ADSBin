@@ -52,7 +52,7 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 <div class="panel operational-panel">
 <div class="operational-heading"><h2>ADSBin</h2><span id="overallHealth" class="state">Checking…</span></div>
 <div class="operational-grid">
-<div><div class="metric-label">Aircraft tracked</div><div class="metric-value" id="aircraft">—</div></div>
+<div><div class="metric-label">Aircraft tracked</div><div class="metric-value" id="aircraft">—</div><div class="small">Mode S only: <span id="modeSOnly">—</span> · ADS-B/ES: <span id="esAircraft">—</span></div></div>
 <div><div class="metric-label">Messages/sec</div><div class="metric-value" id="messageRate">—</div><div class="small">All validated Mode S formats</div></div>
 <div><div class="metric-label">Maximum range since boot</div><div class="metric-value" id="maxRange">—</div></div>
 <div><div class="metric-label">ESP32 chip temperature</div><div class="metric-value" id="temp">—</div><div class="small" id="tempF">—</div><div class="small" id="tempState">Unavailable</div></div>
@@ -94,7 +94,8 @@ stroke-linejoin="round" aria-hidden="true">
 <div class="service-row"><span>Detected preambles</span><span id="rfPreambles">&#8212;</span></div>
 <div class="service-row"><span>Validated frames</span><span id="rfValidated">&#8212;</span></div>
 <div class="service-row"><span>Unsupported DF candidates</span><span id="rfUnsupported">&#8212;</span></div>
-<div class="service-row"><span>CRC failures</span><span id="rfCrcFailed">&#8212;</span></div>
+<div class="service-row"><span>Parity rejected (including unknown ICAO)</span><span id="rfCrcFailed">&#8212;</span></div>
+<div class="service-row"><span>Unknown ICAO subset</span><span id="rfUnknownIcao">&#8212;</span></div>
 <div class="service-row"><span>Incomplete candidates</span><span id="rfIncomplete">&#8212;</span></div>
 <div class="service-row"><span>Frames queued</span><span id="rfQueued">&#8212;</span></div>
 <div class="service-row"><span>Frame queue drops</span><span id="rfQueueDrops">&#8212;</span></div>
@@ -236,6 +237,7 @@ function showAuth(configured,msg='') {
   $('otaFile').value='';$('otaFile').disabled=true;$('otaUpload').disabled=true;$('otaConfirm').disabled=true;$('otaNotice').textContent='';$('otaStatus').textContent='Select Check update status.';
   systemDiagData=null;$('systemDownload').disabled=true;$('systemDiagOut').textContent='Select Refresh diagnostics.';$('systemReboot').disabled=false;$('systemRebootNotice').textContent='';
  authenticated=false;
+ resetRfValidation();
  resetAircraftMap();
  if(polling){clearInterval(polling);polling=null;}
  setupMode=!configured;
@@ -899,6 +901,7 @@ $('mlatToggle').addEventListener('click',async()=>{
 let rfHistory=[];
 const RF_HISTORY_MAX=8;
 const rfFields={
+ rfUnknownIcao:'unknown_icao',
  rfPreambles:'preambles',
  rfValidated:'frames_validated',
  rfUnsupported:'candidates_unsupported_df',
@@ -926,7 +929,7 @@ function renderRfValidation(d){
  const sample={ms:d.uptime_ms};
  for(const k of rfKeys)sample[k]=d[k];
  const last=rfHistory[rfHistory.length-1];
- if(last&&(sample.ms<last.ms||sample.ms-last.ms>15000||
+ if(last&&(sample.ms<last.ms||sample.ms-last.ms>10500||
     rfKeys.some(k=>sample[k]<last[k])))resetRfValidation();
  else if(last&&sample.ms===last.ms)return;
  rfHistory.push(sample);
@@ -959,7 +962,7 @@ function dashboardUnavailable(){
  wgSupported=false;$('wgEnable').disabled=true;$('wgRuntimeStatus').textContent='Status unavailable';
   for(const id of ['receiverHealth','wifiHealth','wgHealth','beastHealth','dashboardMlat'])serviceStatus(id,'muted','Unknown');
  $('overallHealth').className='state';$('overallHealth').textContent='Status unavailable';
- for(const id of ['aircraft','trackedAircraftCount','messageRate','maxRange','temp','tempF','uptime'])$(id).textContent='—';
+ for(const id of ['aircraft','modeSOnly','esAircraft','trackedAircraftCount','messageRate','maxRange','temp','tempF','uptime'])$(id).textContent='—';
 }
 let statusRefreshing=false;
 async function refresh(){
@@ -975,6 +978,8 @@ async function refresh(){
   $('state').textContent=d.streaming?'Receiving':'Not streaming';
   $('state').className='state '+(d.streaming?'ok':'err');
   $('aircraft').textContent=fmt(d.aircraft);
+  $('modeSOnly').textContent=fmt(d.mode_s_only);
+  $('esAircraft').textContent=fmt(d.extended_squitter_aircraft);
   $('trackedAircraftCount').textContent=fmt(d.aircraft);
   if(aircraftViewVisible())refreshAircraft();
   $('rate').textContent=d.sample_sps? (d.sample_sps/1000000).toFixed(3):'—';

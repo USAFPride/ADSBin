@@ -49,6 +49,7 @@ typedef struct {
     uint64_t candidates_incomplete;
     uint64_t candidates_unsupported_df;
     uint64_t candidates_crc_failed;
+    uint64_t candidates_unknown_icao; /* subset of rejected parity candidates */
     uint64_t frames_validated;
     uint64_t phase_recovered;
     uint64_t crc_recovered;

@@ -64,6 +64,7 @@
 #include "receiver_ref.h"        // receiver_ref_init / receiver_ref_get
 #include "usb_rtlsdr.h"     // RTL-SDR USB-HS host driver
 #include "demod1090.h"      // 1090ES demodulator (Core 0)
+#include "modes_crc.h"
 #include "modes_decode.h"   // Mode-S / ADS-B decoder (Core 1)
 #include "traffic.h"        // traffic table manager (Core 1)
 #include "wifi_link.h"
@@ -265,26 +266,39 @@ static void decode_task(void *arg)
         remote_beast_offer(&frame);
 #endif
 
-        /* Surveillance frames are forwarded to Beast above.
-         * The local aircraft decoder handles extended squitters.
-         */
-        if (frame.df != 17u && frame.df != 18u) {
-            continue;
-        }
-
-        // Snapshot receiver_ref fresh for this frame so local CPR follows live config.
-        const receiver_ref_t *ref = receiver_ref_snapshot(&own);
-
-        // Local decode: DF/length gates, parse, and CPR resolution against the
-        // decoder's internal pairing cache. frame.rx_time_us was carried all the
-        // way from the originating IQ block, so aging/pairing share one clock.
-        modes_result_t r = modes_decode_prevalidated_frame(frame.data, frame.len_bytes,
-                                              frame.rx_time_us, ref, &msg);
-        if (r != MODES_OK) {
-            // A valid transport frame may have an unsupported local payload.
-            // Beast forwarding is independent of this outcome.
-            ESP_LOGV(TAG, "decode drop: %s", modes_result_str(r));
-            continue;
+        if(frame.df!=17u && frame.df!=18u){
+            memset(&msg,0,sizeof(msg));
+            uint32_t addr=0;
+            if(frame.df==11u)
+                addr=((uint32_t)frame.data[1]<<16)|((uint32_t)frame.data[2]<<8)|frame.data[3];
+            else if(!adsbin_modes_crc_syndrome(frame.data,frame.len_bytes,&addr))
+                continue;
+            if(!addr || addr>=0xFFFFFFu)continue;
+            msg.icao=addr;
+            msg.rx_time_us=frame.rx_time_us;
+            msg.downlink_format=frame.df;
+            msg.signal_level=(int16_t)(frame.signal_level/2u);
+            if(frame.df==0u||frame.df==4u||frame.df==16u||frame.df==20u){
+                unsigned ac=((unsigned)(frame.data[2]&31u)<<8)|frame.data[3];
+                if((ac&0x50u)==0x10u){
+                    unsigned n=((ac&0x1F80u)>>2)|((ac&0x20u)>>1)|(ac&15u);
+                    msg.altitude_ft=(int32_t)n*25-1000;
+                    msg.has_altitude=true;
+                }
+            }
+        }else{
+            const receiver_ref_t *ref=receiver_ref_snapshot(&own);
+            modes_result_t r=modes_decode_prevalidated_frame(frame.data,frame.len_bytes,
+                frame.rx_time_us,ref,&msg);
+            if(r!=MODES_OK){
+                /* Even unsupported ES payloads identify a validated transmitter. */
+                memset(&msg,0,sizeof(msg));
+                msg.icao=((uint32_t)frame.data[1]<<16)|((uint32_t)frame.data[2]<<8)|frame.data[3];
+                if(!msg.icao||msg.icao>=0xFFFFFFu)continue;
+                msg.rx_time_us=frame.rx_time_us;
+                msg.signal_level=-1;
+            }
+            msg.downlink_format=frame.df;
         }
 
         // (a) Hand the decoded observation to the traffic task. Bounded wait so a

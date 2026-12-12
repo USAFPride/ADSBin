@@ -341,6 +341,7 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
     uint64_t local_incomplete = 0;
     uint64_t local_unsupported = 0;
     uint64_t local_crc_failed = 0;
+    uint64_t local_unknown_icao = 0;
     uint64_t local_validated = 0;
     uint64_t local_phase_recovered = 0;
     uint64_t local_crc_recovered = 0;
@@ -480,6 +481,9 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
         bool valid = failure == 3u &&
             modes_transport_validate(&icao_cache, data, frame_len, rx_us);
 
+        bool unknown_icao = !valid && failure==3u &&
+            modes_transport_unknown_icao(&icao_cache,data,frame_len,rx_us);
+
         /* A single phase retry per candidate, with a hard per-block budget.
          * Try the original length when known; otherwise try long only.
          * Never use corrected address parity to establish trust. */
@@ -522,6 +526,29 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
                         else data[(unsigned)bit>>3] ^= mask;
                     }
                 }
+            }
+        }
+        /* Short DF11: try only the weakest address/parity symbol.
+         * Known address and zero full parity required; no trust renewal. */
+        if(!valid && failure==3u && frame_len==7u && (data[0]>>3)==11u &&
+           rate_hz==2000000u && repair_budget){
+            --repair_budget;
+            unsigned bit=8u;
+            uint32_t weakest=UINT32_MAX;
+            for(unsigned b=8u;b<56u;++b){
+                const uint16_t *p=m+j+16u+2u*b;
+                uint32_t d=p[0]>p[1]?p[0]-p[1]:p[1]-p[0];
+                if(d<weakest){weakest=d;bit=b;}
+            }
+            if(weakest<256u && weakest*4u<=level){
+                uint8_t mask=(uint8_t)(1u<<(7u-(bit&7u)));
+                data[bit>>3]^=mask;
+                uint32_t addr=((uint32_t)data[1]<<16)|((uint32_t)data[2]<<8)|data[3];
+                uint32_t crc;
+                valid=modes_icao_known(&icao_cache,addr,rx_us) &&
+                    adsbin_modes_crc_syndrome(data,7u,&crc) && crc==0u;
+                if(valid)++local_crc_recovered;
+                else data[bit>>3]^=mask;
             }
         }
         /* Keep the previously verified single-bit recovery path first.
@@ -625,7 +652,7 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
         if (!valid) {
             if (failure == 1u) ++local_incomplete;
             else if (failure == 2u) ++local_unsupported;
-            else ++local_crc_failed;
+            else {++local_crc_failed; if(unknown_icao)++local_unknown_icao;}
             ++j;
             continue;
         }
@@ -662,6 +689,7 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
         s_ctx.stats.candidates_incomplete += local_incomplete;
         s_ctx.stats.candidates_unsupported_df += local_unsupported;
         s_ctx.stats.candidates_crc_failed += local_crc_failed;
+        s_ctx.stats.candidates_unknown_icao += local_unknown_icao;
         s_ctx.stats.frames_validated += local_validated;
         s_ctx.stats.phase_recovered += local_phase_recovered;
         s_ctx.stats.crc_recovered += local_crc_recovered;
@@ -693,6 +721,9 @@ static void demod_task(void *arg)
     (void)arg;
     demod_stream_t stream_state = {0};
     s_ctx.task_alive = true;
+#if DEMOD1090_PROFILE
+    unsigned peak_pressure=0, pressured_blocks=0;
+#endif
     ESP_LOGI(TAG, "demod task up on core %d", (int)xPortGetCoreID());
 
     while (s_ctx.running) {
@@ -750,6 +781,10 @@ static void demod_task(void *arg)
         vRingbufferReturnItem(s_ctx.iq_ring, item);
         size_t free_item = xRingbufferGetCurFreeSize(s_ctx.iq_ring);
         recovery_pressure = free_item < 32768u ? 2u : free_item < 65536u ? 1u : 0u;
+#if DEMOD1090_PROFILE
+        if(recovery_pressure>peak_pressure)peak_pressure=recovery_pressure;
+        if(recovery_pressure)++pressured_blocks;
+#endif
 
         /* Roll the consumed/dropped/sample counters in one locked section.     */
         stats_lock();
@@ -822,6 +857,7 @@ static void demod_task(void *arg)
                      (unsigned long long)(s_scan_cyc / s_blocks),
                      (unsigned long long)s_blocks);
             stats_lock();
+            uint64_t unknown_total=s_ctx.stats.candidates_unknown_icao;
             uint64_t phase_total = s_ctx.stats.phase_recovered;
             uint64_t crc_total = s_ctx.stats.crc_recovered;
             uint64_t reference_total = s_ctx.stats.reference_preambles;
@@ -844,18 +880,18 @@ static void demod_task(void *arg)
                     ? recovery[k]-previous_recovery[k] : recovery[k];
                 previous_recovery[k]=recovery[k];
             }
-            ESP_LOGI(TAG, "RECOVERY window: phase=%llu crc=%llu reference_preambles=%llu",
-                     (unsigned long long)interval[0],
-                     (unsigned long long)interval[1],
-                     (unsigned long long)interval[2]);
-            ESP_LOGI(TAG, "RECOVERY additional: reference_valid=%llu weak=%llu df11_overlay=%llu",
-                     (unsigned long long)interval[3],
-                     (unsigned long long)interval[4],
-                     (unsigned long long)interval[5]);
-            ESP_LOGI(TAG, "REFERENCE window: recovered=%llu split_candidates=%llu split_valid=%llu stack_free_bytes=%u recovery_pressure=%u",
+            static uint64_t previous_unknown;
+            uint64_t unknown_window=unknown_total>=previous_unknown?
+                unknown_total-previous_unknown:unknown_total;
+            previous_unknown=unknown_total;
+            ESP_LOGI(TAG, "RECOVERY window: phase=%llu crc=%llu ref_pre=%llu ref_valid=%llu weak=%llu df11=%llu advanced=%llu split=%llu split_valid=%llu unknown_icao=%llu stack_free_bytes=%u pressure_peak=%u pressured_blocks=%u",
+                (unsigned long long)interval[0],(unsigned long long)interval[1],
+                (unsigned long long)interval[2],(unsigned long long)interval[3],
+                (unsigned long long)interval[4],(unsigned long long)interval[5],
                 (unsigned long long)interval[6],(unsigned long long)interval[7],
-                (unsigned long long)interval[8],
-                (unsigned)uxTaskGetStackHighWaterMark(NULL),recovery_pressure);
+                (unsigned long long)interval[8],(unsigned long long)unknown_window,
+                (unsigned)uxTaskGetStackHighWaterMark(NULL),peak_pressure,pressured_blocks);
+            peak_pressure=0;pressured_blocks=0;
             static int64_t previous_us;
             static uint64_t previous_df[32];
             int64_t now_us = esp_timer_get_time();

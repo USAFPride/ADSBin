@@ -46,6 +46,7 @@ static struct {
         uint64_t candidates_incomplete;
         uint64_t candidates_unsupported_df;
         uint64_t candidates_crc_failed;
+        uint64_t candidates_unknown_icao;
         uint64_t frames_validated;
         uint64_t phase_recovered;
         uint64_t crc_recovered;
@@ -817,6 +818,13 @@ int main(void)
     run_scan(m,1024,true);
     require(emitted==1 && recovered==1,"Clean frame under recovery pressure");
     recovery_pressure=0;
+    static modes_icao_cache_t collision_cache;
+    uint32_t aa=0xABC123u, bb=aa+1u;
+    while(modes_icao_slot(aa)!=modes_icao_slot(bb))++bb;
+    modes_icao_learn(&collision_cache,aa,1000);
+    modes_icao_learn(&collision_cache,bb,1001);
+    require(modes_icao_known(&collision_cache,aa,1002) &&
+            modes_icao_known(&collision_cache,bb,1002),"ICAO collision retention");
     puts("Scanner regression: PASS");
 
     return 0;

@@ -252,6 +252,7 @@ typedef struct {
     float    range_nm;        /**< Great-circle distance to receiver_ref, NM.        */
     float    bearing_deg;     /**< True bearing receiver_ref -> target, degrees.     */
 
+    bool     has_extended_squitter; /**< Heard DF17/18 during current track. */
     uint16_t msg_count;       /**< Messages merged into this target (saturates).*/
     int64_t  first_seen_us;   /**< adsbin_now_us() first heard.                 */
     int64_t  last_seen_us;    /**< adsbin_now_us() last heard (drives aging).   */

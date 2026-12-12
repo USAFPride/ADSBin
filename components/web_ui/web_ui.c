@@ -208,6 +208,7 @@ esp_err_t web_ui_status_get(httpd_req_t *req)
     int n = snprintf(out, sizeof(out),
        "{\"uptime_s\":%llu,\"aircraft\":%u,\"sample_sps\":%lu,"
        "\"uptime_ms\":%llu,\"accepted_messages\":%s,\"peak_range_nm\":%s,"
+       "\"mode_s_only\":%u,\"extended_squitter_aircraft\":%u,\"unknown_icao\":%llu,"
        "\"usb_present\":%s,\"streaming\":%s,"
        "\"configured_freq_hz\":%lu,\"pll_lo_hz\":%lu,\"pll_locked\":%s,"
        "\"mlat_timestamps_enabled\":%s,\"mlat_supported\":%s,\"mlat_configured\":%s,\"beast_configured\":%s,"
@@ -237,6 +238,8 @@ esp_err_t web_ui_status_get(httpd_req_t *req)
        (unsigned long)usb.measured_sps,
        (unsigned long long)(esp_timer_get_time() / 1000),
        messages_json, range_json,
+       (unsigned)traffic.mode_s_only_count,(unsigned)traffic.extended_squitter_count,
+       (unsigned long long)demod.candidates_unknown_icao,
        present ? "true" : "false",
        receiver.streaming ? "true" : "false",
        (unsigned long)receiver.configured_freq_hz,
@@ -295,6 +298,7 @@ typedef struct {
     bool has_callsign;
     char callsign[ADSB_CALLSIGN_LEN];
     bool position_valid;
+    bool has_extended_squitter;
     double lat_deg, lon_deg;
     bool has_altitude, altitude_is_geometric;
     int32_t altitude_ft;
@@ -323,6 +327,7 @@ static bool collect_aircraft(const traffic_target_t *target, void *ctx)
     memcpy(item->callsign,target->callsign,sizeof(item->callsign));
     item->callsign[sizeof(item->callsign)-1]='\0';
     item->position_valid=target->position_valid;
+    item->has_extended_squitter=target->has_extended_squitter;
     item->lat_deg=target->lat_deg;
     item->lon_deg=target->lon_deg;
     item->has_altitude=target->has_altitude;
@@ -376,6 +381,7 @@ static esp_err_t aircraft_get(httpd_req_t *req)
             }
         }
         cJSON_AddStringToObject(entry,"callsign",ident);
+        cJSON_AddBoolToObject(entry,"extended_squitter",item->has_extended_squitter);
         if(item->position_valid) {
             cJSON_AddNumberToObject(entry,"latitude",item->lat_deg);
             cJSON_AddNumberToObject(entry,"longitude",item->lon_deg);

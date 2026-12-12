@@ -339,6 +339,8 @@ static void traffic_merge_msg(traffic_mgr_s *m, traffic_target_t *t,
 
     // ── Identity / liveness: always advance, regardless of frame contents. ──
     t->last_seen_us = msg->rx_time_us;
+    if(msg->downlink_format==17u||msg->downlink_format==18u)
+        t->has_extended_squitter=true;
     if (t->msg_count < TRAFFIC_MSG_COUNT_MAX) {
         t->msg_count++;
     }
@@ -839,6 +841,13 @@ esp_err_t traffic_get_stats(traffic_handle_t handle, traffic_stats_t *out_stats)
 
     xSemaphoreTake(handle->lock, portMAX_DELAY);
     *out_stats = handle->stats;   // whole-struct copy keeps the counters coherent
+    out_stats->extended_squitter_count=0;
+    out_stats->mode_s_only_count=0;
+    for(unsigned k=0;k<handle->capacity;++k){
+        if(!handle->slots[k].occupied)continue;
+        if(handle->slots[k].target.has_extended_squitter)++out_stats->extended_squitter_count;
+        else ++out_stats->mode_s_only_count;
+    }
     xSemaphoreGive(handle->lock);
 
     return ESP_OK;
