@@ -350,6 +350,8 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
     uint64_t local_weak_recovered = 0;
     uint64_t local_df11_overlay = 0;
     uint32_t local_df[32] = {0};
+    uint16_t unknown_df[32]={0},unknown_quality[4]={0},unknown_level[4]={0},unknown_symbol[4]={0};
+    uint32_t local_header=0,local_noise_skip=0,local_df11_direct=0;
 
     /* Per-bit sample stride in microseconds, used to timestamp each frame at   */
     /* its true preamble position rather than the block start.                  */
@@ -367,6 +369,9 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
     uint32_t reference_budget = (n / 256u) >> shift;
     uint32_t repair_budget = (n / 128u) >> shift;
     uint32_t weak_budget = (n / 128u) >> shift;
+#if ADSBIN_HEADER_RECOVERY
+    uint32_t header_budget = (n / 512u) >> shift;
+#endif
 #if ADSBIN_REFERENCE_RECOVERY
     uint32_t advanced_budget = (n / 128u) >> shift;
     uint32_t split_budget = shift ? 0u : n / 512u;
@@ -483,6 +488,23 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
 
         bool unknown_icao = !valid && failure==3u &&
             modes_transport_unknown_icao(&icao_cache,data,frame_len,rx_us);
+        unsigned initial_df=got>=5 ? data[0]>>3 : 0u;
+        uint32_t header_sum=0,header_min=UINT32_MAX;
+        unsigned header_bit=0;
+        if(!valid && rate_hz==2000000u){
+            for(unsigned b=0;b<5u;++b){
+                const uint16_t *p=m+j+16u+2u*b;
+                uint32_t d=p[0]>p[1]?p[0]-p[1]:p[1]-p[0];
+                header_sum+=d;
+                if(d<header_min){header_min=d;header_bit=b;}
+            }
+        }
+        (void)header_bit;
+        bool recovery_noise=false;
+#if ADSBIN_RECOVERY_NOISE_GATE
+        recovery_noise=rate_hz==2000000u && score<64u && header_sum<5u*256u;
+#endif
+        if(recovery_noise)++local_noise_skip;
 
         /* A single phase retry per candidate, with a hard per-block budget.
          * Try the original length when known; otherwise try long only.
@@ -494,7 +516,9 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
             if (demod1090_core_phase_retry(m, n, j, retry_len * 8u, corrected)) {
                 uint8_t retry_df = corrected[0] >> 3;
                 if (((retry_len == 14u && (retry_df == 17u || retry_df == 18u)) ||
-                     (retry_len == 7u && retry_df == 11u)) &&
+                     (retry_len == 7u && retry_df == 11u) ||
+                     (retry_len == 14u && (retry_df==16u||retry_df==20u||retry_df==21u)) ||
+                     (retry_len == 7u && (retry_df==0u||retry_df==4u||retry_df==5u))) &&
                     modes_transport_validate(&icao_cache, corrected, retry_len, rx_us)) {
                     memcpy(data, corrected, retry_len);
                     frame_len = retry_len;
@@ -568,11 +592,35 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
                 ++local_weak_recovered;
             }
         }
+#if ADSBIN_HEADER_RECOVERY
+        if(!valid && rate_hz==2000000u && header_budget && !recovery_pressure &&
+           n-j>=240u && header_min<256u && header_min*4u<=level &&
+           header_sum>=1024u && score>=64u){
+            unsigned alternate_df=initial_df^(1u<<(4u-header_bit));
+            unsigned len=alternate_df==11u?7u:
+                (alternate_df==17u||alternate_df==18u)?14u:0u;
+            if(len){
+                --header_budget;
+                uint8_t alternate[14];
+                if(slice_bits(m,n,j,(int)(len*8u),alternate)==(int)(len*8u)){
+                    alternate[0]^=(uint8_t)(1u<<(7u-header_bit));
+                    uint32_t crc,addr=((uint32_t)alternate[1]<<16)|
+                        ((uint32_t)alternate[2]<<8)|alternate[3];
+                    if((alternate[0]>>3)==alternate_df &&
+                       modes_icao_known(&icao_cache,addr,rx_us) &&
+                       adsbin_modes_crc_syndrome(alternate,len,&crc) && crc==0u){
+                        memcpy(data,alternate,len);frame_len=len;valid=true;
+                        ++local_header;
+                    }
+                }
+            }
+        }
+#endif
 #if ADSBIN_REFERENCE_RECOVERY
         /* Two reference-style attempts, only after the established decoder
          * fails. This preserves weak frames already accepted by that path.
          * No frame may bypass transport validation or CRC revalidation. */
-        if (!valid && rate_hz==2000000u && advanced_budget &&
+        if (!valid && !recovery_noise && rate_hz==2000000u && advanced_budget &&
             n-j>=240u) {
             --advanced_budget;
             for (unsigned attempt=0;attempt<2u && !valid;++attempt) {
@@ -652,7 +700,17 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
         if (!valid) {
             if (failure == 1u) ++local_incomplete;
             else if (failure == 2u) ++local_unsupported;
-            else {++local_crc_failed; if(unknown_icao)++local_unknown_icao;}
+            else {
+                ++local_crc_failed;
+                if(unknown_icao){
+                    ++local_unknown_icao;
+                    ++unknown_df[initial_df];
+                    ++unknown_quality[score>>6];
+                    ++unknown_level[level<1024u?0u:level<4096u?1u:level<16384u?2u:3u];
+                    uint32_t mean=header_sum/5u;
+                    ++unknown_symbol[mean<256u?0u:mean<1275u?1u:mean<4096u?2u:3u];
+                }
+            }
             ++j;
             continue;
         }
@@ -665,8 +723,10 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
         if (reference_hit) ++local_reference_valid;
         if ((data[0] >> 3) == 11u) {
             uint32_t syndrome;
-            if (adsbin_modes_crc_syndrome(data, 7u, &syndrome) && syndrome)
-                ++local_df11_overlay;
+            if (adsbin_modes_crc_syndrome(data, 7u, &syndrome)){
+                if(syndrome)++local_df11_overlay;
+                else ++local_df11_direct;
+            }
         }
 
         emit_frame(data, (int)frame_len, score, level,
@@ -702,8 +762,18 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
         s_ctx.stats.split_candidates += local_split;
         s_ctx.stats.split_recovered += local_split_valid;
 #endif
-        for (unsigned df=0; df<32u; ++df)
+        s_ctx.stats.header_recovered+=local_header;
+        s_ctx.stats.noise_recovery_skipped+=local_noise_skip;
+        s_ctx.stats.df11_direct+=local_df11_direct;
+        for (unsigned df=0; df<32u; ++df){
             s_ctx.stats.validated_df[df] += local_df[df];
+            s_ctx.stats.unknown_df[df] += unknown_df[df];
+        }
+        for(unsigned k=0;k<4u;++k){
+            s_ctx.stats.unknown_quality[k]+=unknown_quality[k];
+            s_ctx.stats.unknown_level[k]+=unknown_level[k];
+            s_ctx.stats.unknown_symbol[k]+=unknown_symbol[k];
+        }
         stats_unlock();
     }
     return j;
@@ -857,6 +927,26 @@ static void demod_task(void *arg)
                      (unsigned long long)(s_scan_cyc / s_blocks),
                      (unsigned long long)s_blocks);
             stats_lock();
+            static uint64_t prev_unknown_df[32],prev_quality[4],prev_level[4],prev_symbol[4];
+            static uint64_t prev_header,prev_noise,prev_direct;
+            uint32_t ud[32],uq[4],ul[4],us[4];
+            for(unsigned k=0;k<32u;++k){
+                uint64_t x=s_ctx.stats.unknown_df[k];
+                ud[k]=(uint32_t)(x>=prev_unknown_df[k]?x-prev_unknown_df[k]:x);
+                prev_unknown_df[k]=x;
+            }
+            for(unsigned k=0;k<4u;++k){
+                uint64_t q=s_ctx.stats.unknown_quality[k],l=s_ctx.stats.unknown_level[k],z=s_ctx.stats.unknown_symbol[k];
+                uq[k]=(uint32_t)(q>=prev_quality[k]?q-prev_quality[k]:q);
+                ul[k]=(uint32_t)(l>=prev_level[k]?l-prev_level[k]:l);
+                us[k]=(uint32_t)(z>=prev_symbol[k]?z-prev_symbol[k]:z);
+                prev_quality[k]=q;prev_level[k]=l;prev_symbol[k]=z;
+            }
+            uint64_t hh=s_ctx.stats.header_recovered,nn=s_ctx.stats.noise_recovery_skipped,dd=s_ctx.stats.df11_direct;
+            uint32_t hdr=(uint32_t)(hh>=prev_header?hh-prev_header:hh);
+            uint32_t noise=(uint32_t)(nn>=prev_noise?nn-prev_noise:nn);
+            uint32_t direct=(uint32_t)(dd>=prev_direct?dd-prev_direct:dd);
+            prev_header=hh;prev_noise=nn;prev_direct=dd;
             uint64_t unknown_total=s_ctx.stats.candidates_unknown_icao;
             uint64_t phase_total = s_ctx.stats.phase_recovered;
             uint64_t crc_total = s_ctx.stats.crc_recovered;
@@ -892,6 +982,13 @@ static void demod_task(void *arg)
                 (unsigned long long)interval[8],(unsigned long long)unknown_window,
                 (unsigned)uxTaskGetStackHighWaterMark(NULL),peak_pressure,pressured_blocks);
             peak_pressure=0;pressured_blocks=0;
+            ESP_LOGI(TAG,"ACQUISITION window: unknown_df=0:%u,4:%u,5:%u,11:%u,16:%u,20:%u,21:%u score_bins=%u/%u/%u/%u level_bins=%u/%u/%u/%u header_delta_bins=%u/%u/%u/%u header_recovered=%u df11_direct=%u noise_skips=%u",
+                (unsigned)ud[0],(unsigned)ud[4],(unsigned)ud[5],(unsigned)ud[11],
+                (unsigned)ud[16],(unsigned)ud[20],(unsigned)ud[21],
+                (unsigned)uq[0],(unsigned)uq[1],(unsigned)uq[2],(unsigned)uq[3],
+                (unsigned)ul[0],(unsigned)ul[1],(unsigned)ul[2],(unsigned)ul[3],
+                (unsigned)us[0],(unsigned)us[1],(unsigned)us[2],(unsigned)us[3],
+                (unsigned)hdr,(unsigned)direct,(unsigned)noise);
             static int64_t previous_us;
             static uint64_t previous_df[32];
             int64_t now_us = esp_timer_get_time();

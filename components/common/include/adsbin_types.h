@@ -183,6 +183,8 @@ typedef struct {
     uint8_t  type_code;       /**< ADS-B type code (ME[0] >> 3).                */
     int16_t  signal_level;    /**< Relative burst level; -1 if unknown.         */
 
+    bool     has_squawk;
+    uint16_t squawk;         /**< Four octal digits, packed as nibbles. */
     bool     has_callsign;    /**< true => @c callsign valid.                   */
     char     callsign[ADSB_CALLSIGN_LEN];
 
@@ -223,6 +225,8 @@ typedef struct {
 typedef struct {
     uint32_t icao;            /**< 24-bit ICAO address (table key).             */
 
+    bool     has_squawk;
+    uint16_t squawk;
     bool     has_callsign;
     char     callsign[ADSB_CALLSIGN_LEN];
     bool     has_category;

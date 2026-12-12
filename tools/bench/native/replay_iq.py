@@ -64,9 +64,10 @@ int main(int argc,char **argv)
 """
 def main():
     if len(sys.argv)!=2:
-        raise SystemExit(__doc__)
-    recording=Path(sys.argv[1]).resolve(strict=True)
-    if not recording.is_file() or recording.stat().st_size%2:
+        raise SystemExit(__doc__ + "\nOr use --self-test for a synthetic local fixture")
+    self_test=sys.argv[1]=="--self-test"
+    recording=None if self_test else Path(sys.argv[1]).resolve(strict=True)
+    if recording is not None and (not recording.is_file() or recording.stat().st_size%2):
         raise SystemExit("Expected even-length raw unsigned IQ file")
     gcc=os.environ.get("ADSBIN_HOST_CC") or shutil.which("gcc")
     if not gcc:
@@ -87,21 +88,37 @@ def main():
     """+prefix[b:]
     with tempfile.TemporaryDirectory() as tmp:
         work=Path(tmp)
+        if self_test:
+            recording=work/"synthetic.iq"
+            low=bytes((127,127));high=bytes((180,180))
+            pre=b"".join(high if k in (0,2,7,9) else low for k in range(16))
+            body=b"".join((high+low) if (byte>>bit)&1 else (low+high)
+                for byte in FRAME for bit in range(7,-1,-1))
+            recording.write_bytes((low*100+pre+body+low*660)*100+low*240)
         src=work/"replay.c"
         src.write_text(prefix+"\n"+scanner.group(0)+"\n"+DRIVER,encoding="utf-8")
-        for label,recovery,primary,two in (
-            ("baseline","0","0","0"),
-            ("reference fallback","1","0","0"),
-            ("reference primary","1","1","0"),
-            ("reference + two bit","1","0","1"),
+        for label,recovery,primary,two,ttl,header,noise in (
+            ("established decoder","0","0","0","60000000LL","0","0"),
+            ("current default","1","0","0","60000000LL","1","1"),
+            ("reference primary","1","1","0","60000000LL","1","1"),
+            ("reference + two bit","1","0","1","60000000LL","1","1"),
+            ("longer ICAO trust","1","0","0","120000000LL","1","1"),
+            ("without header recovery","1","0","0","60000000LL","0","1"),
+            ("without recovery noise gate","1","0","0","60000000LL","1","0"),
         ):
             exe=work/("replay.exe" if os.name=="nt" else "replay")
             subprocess.run([gcc,"-std=c11","-O2","-DADSBIN_REFERENCE_RECOVERY="+recovery,
                 "-DADSBIN_REFERENCE_PRIMARY="+primary,"-DADSBIN_TWO_BIT_RECOVERY="+two,
+                "-DMODES_ICAO_TTL_US="+ttl,"-DADSBIN_HEADER_RECOVERY="+header,
+                "-DADSBIN_RECOVERY_NOISE_GATE="+noise,
                 "-I",str(DEMOD),"-I",str(COMMON/"include"),str(src),
                 str(DEMOD/"demod1090_core.c"),str(COMMON/"modes_crc.c"),
                 "-lm","-o",str(exe)],check=True)
             print(label,flush=True)
-            subprocess.run([str(exe),str(recording)],check=True)
+            result=subprocess.run([str(exe),str(recording)],check=True,text=True,capture_output=True)
+            print(result.stdout,end="")
+            if self_test:
+                assert "validated=100 " in result.stdout, label+" clean replay mismatch"
+        if self_test: print("Synthetic replay: PASS")
 if __name__=="__main__":
     main()

@@ -54,6 +54,12 @@ bool demod1090_core_weak_retry(const uint16_t *m, uint32_t n,
  * Compile with -DADSBIN_REFERENCE_RECOVERY=0 for baseline comparison. */
 bool demod1090_core_split_preamble(const uint16_t *m, uint32_t n,
     uint32_t start, uint8_t *score, uint16_t *level);
+#ifndef ADSBIN_HEADER_RECOVERY
+#define ADSBIN_HEADER_RECOVERY 1
+#endif
+#ifndef ADSBIN_RECOVERY_NOISE_GATE
+#define ADSBIN_RECOVERY_NOISE_GATE 1
+#endif
 #ifndef ADSBIN_REFERENCE_PRIMARY
 #define ADSBIN_REFERENCE_PRIMARY 0
 #endif

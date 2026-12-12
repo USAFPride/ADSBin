@@ -351,6 +351,7 @@ static void traffic_merge_msg(traffic_mgr_s *m, traffic_target_t *t,
         t->signal_level = msg->signal_level;
     }
 
+    if(msg->has_squawk){t->has_squawk=true;t->squawk=msg->squawk;}
     // ── Callsign (flight id). Copy as a whole, NUL-terminated, length-bounded.─
     if (msg->has_callsign) {
         memcpy(t->callsign, msg->callsign, ADSB_CALLSIGN_LEN);

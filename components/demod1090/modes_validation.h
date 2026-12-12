@@ -12,7 +12,9 @@
 #include "modes_crc.h"
 
 #define MODES_ICAO_CACHE_SIZE 1024u
+#ifndef MODES_ICAO_TTL_US
 #define MODES_ICAO_TTL_US 60000000LL
+#endif
 
 typedef struct {
     int64_t seen_us;

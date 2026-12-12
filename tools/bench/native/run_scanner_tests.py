@@ -57,6 +57,13 @@ static struct {
         uint64_t advanced_recovered;
         uint64_t split_candidates;
         uint64_t split_recovered;
+        uint64_t unknown_df[32];
+        uint64_t unknown_quality[4];
+        uint64_t unknown_level[4];
+        uint64_t unknown_symbol[4];
+        uint64_t header_recovered;
+        uint64_t noise_recovery_skipped;
+        uint64_t df11_direct;
         uint64_t validated_df[32];
     } stats;
 } s_ctx = {
@@ -825,6 +832,17 @@ int main(void)
     modes_icao_learn(&collision_cache,collision_b,1001);
     require(modes_icao_known(&collision_cache,collision_a,1002) &&
             modes_icao_known(&collision_cache,collision_b,1002),"ICAO collision retention");
+#if ADSBIN_HEADER_RECOVERY
+    background(m,1024);
+    inject(m,80,fixture);
+    inject(m,400,fixture);
+    for(unsigned k=0;k<240u;++k){m[80+k]*=10u;m[400+k]*=10u;}
+    /* invert DF bit 0 (17 -> 1), with low contrast */
+    m[416]=1000;m[417]=1001;
+    reset_results();
+    run_scan(m,1024,true);
+    require(recovered==2 && emitted==2,"Weak DF header recovery");
+#endif
     puts("Scanner regression: PASS");
 
     return 0;
@@ -903,8 +921,10 @@ def main():
             encoding="utf-8"
         )
 
-        for opt, recovery in (("-O0", "0"), ("-O2", "0"),
-                              ("-O0", "1"), ("-O2", "1")):
+        for opt, recovery, primary, two in (
+            ("-O0","0","0","0"),("-O2","0","0","0"),
+            ("-O0","1","0","0"),("-O2","1","0","0"),
+            ("-O2","1","1","0"),("-O2","1","0","1")):
 
             binary = work / (
                 "scanner.exe" if os.name == "nt"
@@ -916,6 +936,7 @@ def main():
 
             subprocess.run([
                 gcc, "-std=c11", opt, "-DADSBIN_REFERENCE_RECOVERY="+recovery,
+                "-DADSBIN_REFERENCE_PRIMARY="+primary,"-DADSBIN_TWO_BIT_RECOVERY="+two,
                 "-Wall", "-Wextra", "-Werror",
                 "-I", str(DEMOD),
                 "-I", str(COMMON / "include"),

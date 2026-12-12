@@ -278,6 +278,31 @@ static void decode_task(void *arg)
             msg.rx_time_us=frame.rx_time_us;
             msg.downlink_format=frame.df;
             msg.signal_level=(int16_t)(frame.signal_level/2u);
+            if(frame.df==5u||frame.df==21u){
+                unsigned id=((unsigned)(frame.data[2]&31u)<<8)|frame.data[3];
+                /* ID13 bit order C1 A1 C2 A2 C4 A4 X B1 D1 B2 D2 B4 D4. */
+                if(id && !(id&0x40u)){
+                    unsigned a=((id>>11)&1u)|(((id>>9)&1u)<<1)|(((id>>7)&1u)<<2);
+                    unsigned b=((id>>5)&1u)|(((id>>3)&1u)<<1)|(((id>>1)&1u)<<2);
+                    unsigned c=((id>>12)&1u)|(((id>>10)&1u)<<1)|(((id>>8)&1u)<<2);
+                    unsigned d=((id>>4)&1u)|(((id>>2)&1u)<<1)|((id&1u)<<2);
+                    msg.squawk=(uint16_t)((a<<12)|(b<<8)|(c<<4)|d);
+                    msg.has_squawk=true;
+                }
+            }
+            if((frame.df==20u||frame.df==21u)&&frame.len_bytes==14u&&frame.data[4]==0x20u){
+                uint64_t packed=0;
+                for(unsigned k=5u;k<11u;++k)packed=(packed<<8)|frame.data[k];
+                bool ok=true,nonblank=false;
+                for(unsigned k=0;k<8u;++k){
+                    unsigned code=(unsigned)(packed>>(42u-6u*k))&63u;
+                    char ch=code>=1u&&code<=26u?(char)('A'+code-1u):
+                        code>=48u&&code<=57u?(char)('0'+code-48u):code==32u?' ':0;
+                    if(!ch){ok=false;break;}
+                    msg.callsign[k]=ch;if(ch!=' ')nonblank=true;
+                }
+                msg.callsign[8]=0;msg.has_callsign=ok&&nonblank;
+            }
             if(frame.df==0u||frame.df==4u||frame.df==16u||frame.df==20u){
                 unsigned ac=((unsigned)(frame.data[2]&31u)<<8)|frame.data[3];
                 if((ac&0x50u)==0x10u){

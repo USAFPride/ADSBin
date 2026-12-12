@@ -299,6 +299,8 @@ typedef struct {
     char callsign[ADSB_CALLSIGN_LEN];
     bool position_valid;
     bool has_extended_squitter;
+    bool has_squawk;
+    uint16_t squawk;
     double lat_deg, lon_deg;
     bool has_altitude, altitude_is_geometric;
     int32_t altitude_ft;
@@ -328,6 +330,8 @@ static bool collect_aircraft(const traffic_target_t *target, void *ctx)
     item->callsign[sizeof(item->callsign)-1]='\0';
     item->position_valid=target->position_valid;
     item->has_extended_squitter=target->has_extended_squitter;
+    item->has_squawk=target->has_squawk;
+    item->squawk=target->squawk;
     item->lat_deg=target->lat_deg;
     item->lon_deg=target->lon_deg;
     item->has_altitude=target->has_altitude;
@@ -382,6 +386,7 @@ static esp_err_t aircraft_get(httpd_req_t *req)
         }
         cJSON_AddStringToObject(entry,"callsign",ident);
         cJSON_AddBoolToObject(entry,"extended_squitter",item->has_extended_squitter);
+        if(item->has_squawk){char sq[5];snprintf(sq,sizeof(sq),"%04X",(unsigned)item->squawk);cJSON_AddStringToObject(entry,"squawk",sq);}
         if(item->position_valid) {
             cJSON_AddNumberToObject(entry,"latitude",item->lat_deg);
             cJSON_AddNumberToObject(entry,"longitude",item->lon_deg);
