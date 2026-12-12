@@ -12,7 +12,7 @@
  *   The emitted ::adsb_msg_t therefore already carries an ABSOLUTE lat/lon when
  *   @c has_position is set; the traffic manager never handles raw CPR.
  *
- *   API SHAPE: the Core-1 decode task calls only modes_decode_frame(); the
+ *   API SHAPE: the Core-1 decode task uses the prevalidated entry point; the
  *   granular extract_* / decode_* helpers are exposed so the Python bench harness
  *   and host unit tests can drive decode field-by-field on canned frames.
  *
@@ -42,7 +42,7 @@ extern "C" {
  *  Lifecycle
  * ─────────────────────────────────────────────────────────────────────────── */
 
-/** @brief Allocate the CPR pairing cache, seed CRC tables, apply @p cfg.
+/** @brief Allocate the CPR pairing cache and apply @p cfg.
  *  @param cfg NULL => defaults. */
 esp_err_t modes_decode_init(const modes_decode_cfg_t *cfg);
 
@@ -70,6 +70,22 @@ void modes_decode_deinit(void);
 modes_result_t modes_decode_frame(const uint8_t *frame, size_t frame_len,
                                   int64_t rx_time_us, const receiver_ref_t *ref,
                                   adsb_msg_t *out_msg);
+
+/**
+ * @brief Decode a frame whose direct parity was already validated.
+ *
+ * Trusted demodulator queue input only. Never call this API on
+ * unvalidated external data. Length and DF gates remain enforced.
+ * Currently accepts long DF17/18 frames only.
+ *
+ * crc_ok includes frames validated upstream; crc_fail counts
+ * failures detected by the raw-frame decoder entry point.
+ */
+modes_result_t modes_decode_prevalidated_frame(
+    const uint8_t *frame, size_t frame_len,
+    int64_t rx_time_us, const receiver_ref_t *ref,
+    adsb_msg_t *out_msg);
+
 
 /* ───────────────────────────────────────────────────────────────────────────
  *  Granular helpers (exposed for the bench harness + host unit tests)

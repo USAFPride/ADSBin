@@ -707,9 +707,10 @@ modes_result_t modes_decode_position_cpr(uint32_t icao, const modes_cpr_frame_t 
  *  Top-level entry — the only thing the Core-1 decode task calls
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-modes_result_t modes_decode_frame(const uint8_t *frame, size_t frame_len,
-                                  int64_t rx_time_us, const receiver_ref_t *ref,
-                                  adsb_msg_t *out_msg)
+static modes_result_t modes_decode_frame_internal(
+    const uint8_t *frame, size_t frame_len,
+    int64_t rx_time_us, const receiver_ref_t *ref,
+    adsb_msg_t *out_msg, bool prevalidated)
 {
     if (frame == NULL || out_msg == NULL) {
         return MODES_ERR_NULL_ARG;
@@ -738,11 +739,26 @@ modes_result_t modes_decode_frame(const uint8_t *frame, size_t frame_len,
 
     // ── CRC + ICAO recovery. ─────────────────────────────────────────────────
     uint32_t icao = 0;
-    const modes_crc_t crc = modes_decode_check_crc(frame, frame_len, &icao);
-    if (crc != MODES_CRC_OK) {
-        g_modes.stats.crc_fail++;
-        return MODES_ERR_BAD_CRC;
+
+    if (prevalidated) {
+        /*
+         * The demodulator already validated direct parity.
+         * The preceding length and DF gates remain mandatory.
+         */
+        icao = ((uint32_t)frame[1] << 16) |
+               ((uint32_t)frame[2] << 8) |
+               (uint32_t)frame[3];
+    } else {
+        const modes_crc_t crc =
+            modes_decode_check_crc(frame, frame_len, &icao);
+
+        if (crc != MODES_CRC_OK) {
+            g_modes.stats.crc_fail++;
+            return MODES_ERR_BAD_CRC;
+        }
     }
+
+    /* Count parity accepted upstream or verified here. */
     g_modes.stats.crc_ok++;
 
     // ── Initialise the output record. ────────────────────────────────────────
@@ -836,6 +852,25 @@ modes_result_t modes_decode_frame(const uint8_t *frame, size_t frame_len,
         return MODES_ERR_UNSUPPORTED_TC;
     }
 }
+
+modes_result_t modes_decode_frame(
+    const uint8_t *frame, size_t frame_len,
+    int64_t rx_time_us, const receiver_ref_t *ref,
+    adsb_msg_t *out_msg)
+{
+    return modes_decode_frame_internal(
+        frame, frame_len, rx_time_us, ref, out_msg, false);
+}
+
+modes_result_t modes_decode_prevalidated_frame(
+    const uint8_t *frame, size_t frame_len,
+    int64_t rx_time_us, const receiver_ref_t *ref,
+    adsb_msg_t *out_msg)
+{
+    return modes_decode_frame_internal(
+        frame, frame_len, rx_time_us, ref, out_msg, true);
+}
+
 
 /* ═══════════════════════════════════════════════════════════════════════════
  *  Diagnostics

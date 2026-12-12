@@ -233,24 +233,29 @@ static void decode_task(void *arg)
             continue;
         }
 
+        /*
+         * Every frame from this queue has passed demodulator
+         * validation. Forward independently of local decoding.
+         */
+#if defined(CONFIG_ADSBIN_REMOTE_ENABLE) || defined(CONFIG_ADSBIN_WEB_HTTP_CONFIG)
+        remote_beast_offer(&frame);
+#endif
+
         // Snapshot receiver_ref fresh for this frame so local CPR follows live config.
         const receiver_ref_t *ref = receiver_ref_snapshot(&own);
 
-        // Full decode: CRC + DF gate, parse, and CPR resolution against the
+        // Local decode: DF/length gates, parse, and CPR resolution against the
         // decoder's internal pairing cache. frame.rx_time_us was carried all the
         // way from the originating IQ block, so aging/pairing share one clock.
-        modes_result_t r = modes_decode_frame(frame.data, frame.len_bytes,
+        modes_result_t r = modes_decode_prevalidated_frame(frame.data, frame.len_bytes,
                                               frame.rx_time_us, ref, &msg);
         if (r != MODES_OK) {
-            // Most frames are CRC fails / unsupported DFs / incomplete CPR pairs;
-            // that is normal noise, so trace it rather than logging at INFO.
+            // A valid transport frame may have an unsupported local payload.
+            // Beast forwarding is independent of this outcome.
             ESP_LOGV(TAG, "decode drop: %s", modes_result_str(r));
             continue;
         }
 
-#if defined(CONFIG_ADSBIN_REMOTE_ENABLE) || defined(CONFIG_ADSBIN_WEB_HTTP_CONFIG)
-        remote_beast_offer(&frame);
-#endif
         // (a) Hand the decoded observation to the traffic task. Bounded wait so a
         //     wedged traffic task can never back-pressure the decode loop into
         //     starving demod1090's output queue — drop-with-trace instead.
@@ -407,7 +412,7 @@ static bool status_handle_line(const char *line)
      * the ladder until a token reads 0 and that is where the break is:
      *   PRE  > 0  the detector found potential Mode-S preambles
      *   FRM  > 0  the demodulator queued validated frames
-     *   COK  > 0  queued frames passed decoder CRC verification
+     *   COK  > 0  queued frames accepted by the decoder parity gate
      *   POS  > 0  positions were resolved (full decode working)
      * A healthy box at an airport shows all of them climbing; PRE=0 means the RF
      * front-end (tune / IF / antenna) is still wrong even though USB streams. */
