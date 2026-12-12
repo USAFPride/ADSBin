@@ -46,6 +46,36 @@ typedef struct {
 typedef struct {
     uint64_t samples_processed;
     uint64_t preambles_detected;
+    uint64_t candidates_incomplete;
+    uint64_t candidates_unsupported_df;
+    uint64_t candidates_crc_failed;
+    uint64_t candidates_unknown_icao; /* subset of rejected parity candidates */
+    uint64_t frames_validated;
+    uint64_t phase_recovered;
+    uint64_t crc_recovered;
+    uint64_t reference_preambles;
+    uint64_t reference_valid;
+    uint64_t weak_recovered;
+    uint64_t df11_overlay;
+    uint64_t advanced_recovered;
+    uint64_t split_candidates;
+    uint64_t split_recovered;
+    uint64_t unknown_df[32];
+    uint64_t unknown_quality[4];
+    uint64_t unknown_level[4];
+    uint64_t unknown_symbol[4];
+    uint64_t header_recovered;
+    uint64_t noise_recovery_skipped;
+    uint64_t df11_direct;
+    uint64_t profile_mag_cycles;
+    uint64_t profile_scan_cycles;
+    uint64_t profile_blocks;
+    uint64_t pressure_blocks;
+    uint64_t pressure_high_blocks;
+    uint32_t stack_free_bytes;
+    uint64_t frame_contrast_valid[4];
+    uint64_t frame_contrast_rejected[4];
+    uint64_t validated_df[32];
     uint64_t frames_emitted;
     uint64_t frames_56bit;
     uint64_t frames_112bit;

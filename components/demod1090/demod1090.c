@@ -65,6 +65,10 @@
 
 #include "demod1090.h"
 #include "demod1090_internal.h"
+#include "demod1090_core.h"
+#include "modes_crc.h"
+#include "modes_validation.h"
+#include "demod_stream.h"
 #include "adsbin_types.h"
 #include "adsbin_err.h"
 
@@ -75,8 +79,8 @@ static const char *TAG = "demod1090";
 static demod1090_ctx_t s_ctx;
 
 /* RTL2832U offset-binary mid-scale. The dongle centres an "absolute zero" RF  */
-/* sample at code 127.4 on both I and Q; we subtract it before computing power. */
-#define DEMOD_DC_BIAS  127.4
+/* sample near code 127.5 on both I and Q; we subtract it before computing power. */
+#define DEMOD_DC_BIAS  127.5
 
 /* How long the task waits on the ring before looping to re-check `running`.    */
 /* Bounded so stop() is responsive; long enough that we rarely spin idle.       */
@@ -92,11 +96,12 @@ static demod1090_ctx_t s_ctx;
  * cycle CSR is a couple of instructions, so the probe is near-free even when on;
  * compiled out entirely when off. Never enable in a shipping build. */
 #ifndef DEMOD1090_PROFILE
-#define DEMOD1090_PROFILE 0
+#define DEMOD1090_PROFILE 1
 #endif
 
 #if DEMOD1090_PROFILE
 #include "esp_cpu.h"   /* esp_cpu_get_cycle_count() */
+#include "esp_timer.h"
 #endif
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -124,15 +129,18 @@ static inline void stats_unlock(void)
 /* ═══════════════════════════════════════════════════════════════════════════
  *  Magnitude LUT.
  *
- *  Build a 256×256 table mapping the raw (I,Q) byte pair to a 16-bit magnitude.
- *  We index it as lut[(I << 8) | Q]. The DC bias is removed first; the result
+ *  Build a 128×128 table mapping folded I/Q amplitudes to magnitude.
+ *  We index it as lut[(folded_I << 7) | folded_Q]. The DC bias is removed first; the result
  *  is scaled so the largest achievable magnitude (a corner of the I/Q square)
  *  maps to ~65535, giving the correlation sums the widest dynamic range without
  *  overflowing a uint16 per sample.
  * ═══════════════════════════════════════════════════════════════════════════ */
+static uint16_t mag_row[256];
+static uint8_t mag_col[256];
+
 static esp_err_t build_mag_lut(void)
 {
-    /* 64 KiB — allocate from internal RAM so the Core-0 hot loop never eats a  */
+    /* 32 KiB — allocate from internal RAM so the Core-0 hot loop never eats a */
     /* PSRAM cache miss on a per-sample lookup.                                 */
     s_ctx.mag_lut = (uint16_t *)heap_caps_malloc(DEMOD_MAG_LUT_SIZE * sizeof(uint16_t),
                                                  MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -149,15 +157,20 @@ static esp_err_t build_mag_lut(void)
     const double max_mag = sqrt(max_i * max_i + max_q * max_q);
     const double scale  = 65535.0 / max_mag;
 
+    for (unsigned v=0;v<256u;++v) {
+        unsigned folded=(v ^ ((v>>7)-1u)) & 127u;
+        mag_row[v]=(uint16_t)(folded<<7);
+        mag_col[v]=(uint8_t)folded;
+    }
     /* Fill every (I,Q) combination once. This is the only sqrt-per-sample we   */
     /* will ever pay — the hot loop is pure table loads after this.             */
-    for (int i = 0; i < 256; ++i) {
-        const double fi = (double)i - DEMOD_DC_BIAS;     /* centred I component */
-        for (int q = 0; q < 256; ++q) {
-            const double fq = (double)q - DEMOD_DC_BIAS; /* centred Q component */
+    for (int i = 0; i < 128; ++i) {
+        const double fi = (double)i + 0.5; /* folded magnitude */
+        for (int q = 0; q < 128; ++q) {
+            const double fq = (double)q + 0.5;
             double m = sqrt(fi * fi + fq * fq) * scale;  /* scaled magnitude    */
             if (m > 65535.0) m = 65535.0;                /* clamp to uint16     */
-            s_ctx.mag_lut[(i << 8) | q] = (uint16_t)(m + 0.5);
+            s_ctx.mag_lut[(i << 7) | q] = (uint16_t)(m + 0.5);
         }
     }
     return ESP_OK;
@@ -167,7 +180,7 @@ static esp_err_t build_mag_lut(void)
  *  Magnitude conversion for one IQ block.
  *
  *  Walk the interleaved I,Q,I,Q… bytes and emit one magnitude per IQ pair into
- *  the reusable scratch buffer. The scratch grows on demand and is kept across
+ *  the reusable scratch buffer. The scratch is allocated once at init and reused across
  *  blocks so steady-state runs allocate nothing.
  *
  *  @return number of magnitude samples written, or 0 on alloc failure.
@@ -181,28 +194,26 @@ static uint32_t block_to_magnitude(const uint8_t *iq, uint32_t n_bytes)
         return 0;
     }
 
-    /* Grow the scratch buffer if this block is larger than any we have seen.   */
-    if (n_samples > s_ctx.mag_cap) {
-        uint16_t *grown = (uint16_t *)heap_caps_realloc(
-            s_ctx.mag, n_samples * sizeof(uint16_t),
-            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        if (!grown) {
-            ESP_LOGE(TAG, "mag scratch realloc failed (%u samples)", (unsigned)n_samples);
-            return 0;
-        }
-        s_ctx.mag     = grown;
-        s_ctx.mag_cap = n_samples;
-    }
+    /* Fixed allocation at init; malformed/oversized blocks are rejected. */
+    if ((n_bytes & 1u) || n_samples > DEMOD_MAX_IQ_PAIRS ||
+        n_samples + DEMOD_STREAM_TAIL > s_ctx.mag_cap)
+        return 0;
 
     /* The hot transform: two byte loads + one LUT load per output sample. The  */
     /* compiler unrolls this nicely; we keep locals to avoid repeated globals.  */
     const uint16_t *lut = s_ctx.mag_lut;
     uint16_t       *out = s_ctx.mag;
-    for (uint32_t s = 0; s < n_samples; ++s) {
-        const uint8_t i_byte = iq[(s << 1)];        /* I sample */
-        const uint8_t q_byte = iq[(s << 1) + 1];    /* Q sample */
-        out[s] = lut[((uint32_t)i_byte << 8) | q_byte];
+    const uint16_t *rows=mag_row;
+    const uint8_t *cols=mag_col;
+    uint32_t k=0;
+    for(;k+4u<=n_samples;k+=4u,iq+=8u,out+=4u){
+        out[0]=lut[rows[iq[0]]|cols[iq[1]]];
+        out[1]=lut[rows[iq[2]]|cols[iq[3]]];
+        out[2]=lut[rows[iq[4]]|cols[iq[5]]];
+        out[3]=lut[rows[iq[6]]|cols[iq[7]]];
     }
+    for(;k<n_samples;++k,iq+=2u,++out)
+        *out=lut[rows[iq[0]]|cols[iq[1]]];
     return n_samples;
 }
 
@@ -228,79 +239,10 @@ static uint32_t block_to_magnitude(const uint8_t *iq, uint32_t n_bytes)
 static bool detect_preamble(const uint16_t *m, uint32_t n, uint32_t start,
                             uint8_t *out_score, uint16_t *out_level)
 {
-    const uint64_t sp_us = s_ctx.fp_samples_per_us;   /* samples/µs, fixed pt   */
-
-    /* No RF criteria change: at exactly 2 MS/s these are the precise rounded
-     * indices produced by the legacy 32.32 calculations. Evaluate the rate once
-     * per candidate; the common path has nine plain indexed loads instead of
-     * nine floating-point multiplications and 64-bit conversions.
-     *
-     * Pulses: 0.25, 1.25, 3.75, 4.75 us -> indices 1,3,8,10.
-     * Valleys: 2,3,5.5,6.5,7.5 us -> indices 4,6,11,13,15. */
-    uint32_t window;
-    uint32_t p0, p1, p2, p3, v0, v1, v2, v3, v4;
-    if (s_ctx.sample_rate_hz == 2000000u) {
-        window = 18u;
-        if (start + window >= n) return false;
-        const uint16_t *s = m + start;
-        p0 = s[1]; p1 = s[3]; p2 = s[8]; p3 = s[10];
-        v0 = s[4]; v1 = s[6]; v2 = s[11]; v3 = s[13]; v4 = s[15];
-    } else {
-        /* Preserve the established fractional-rate implementation unchanged. */
-        window = (uint32_t)((DEMOD_PREAMBLE_US * (double)sp_us) /
-                            (double)DEMOD_FP_ONE) + 2;
-        if (start + window >= n) return false;
-        #define MAG_AT_US(us) \
-            (m[start + (uint32_t)(((uint64_t)((us) * (double)sp_us) + (DEMOD_FP_ONE/2)) >> DEMOD_FP_SHIFT)])
-        p0 = MAG_AT_US(DEMOD_PULSE0_US + 0.25);
-        p1 = MAG_AT_US(DEMOD_PULSE1_US + 0.25);
-        p2 = MAG_AT_US(DEMOD_PULSE2_US + 0.25);
-        p3 = MAG_AT_US(DEMOD_PULSE3_US + 0.25);
-        v0 = MAG_AT_US(2.0);
-        v1 = MAG_AT_US(3.0);
-        v2 = MAG_AT_US(5.5);
-        v3 = MAG_AT_US(6.5);
-        v4 = MAG_AT_US(7.5);
-        #undef MAG_AT_US
-    }
-
-    /* Sum of the four pulse magnitudes and the five valley magnitudes.         */
-    const uint32_t pulse_sum  = p0 + p1 + p2 + p3;
-    const uint32_t valley_sum = v0 + v1 + v2 + v3 + v4;
-
-    /* Mean pulse vs mean valley. A real preamble's pulses tower over the gaps. */
-    const uint32_t pulse_mean  = pulse_sum / 4u;
-    const uint32_t valley_mean = valley_sum / 5u;
-
-    /* Reject if any single pulse is weaker than the strongest valley — that is */
-    /* the cheap dump1090-style edge check that kills most false starts.        */
-    const uint32_t max_valley = (v0 > v1 ? v0 : v1);
-    const uint32_t mv2 = (v2 > v3 ? v2 : v3);
-    const uint32_t max_v = (max_valley > mv2 ? max_valley : mv2);
-    const uint32_t max_v2 = (max_v > v4 ? max_v : v4);
-
-    if (p0 <= max_v2 || p1 <= max_v2 || p2 <= max_v2 || p3 <= max_v2) {
-        return false;
-    }
-
-    /* Need real separation between pulse and valley energy. If the valleys are */
-    /* nearly as hot as the pulses this is not a clean PPM preamble.            */
-    if (pulse_mean <= valley_mean) {
-        return false;
-    }
-
-    /* Score = how cleanly the pulses dominate, mapped to 0..255. We use the    */
-    /* ratio (pulse-valley)/pulse so a perfect preamble (zero valleys) → 255.   */
-    uint32_t margin = pulse_mean - valley_mean;
-    uint32_t score32 = (margin * 255u) / (pulse_mean ? pulse_mean : 1u);
-    if (score32 > 255u) score32 = 255u;
-
-    *out_score = (uint8_t)score32;
-
-    /* Proxy RSSI: the mean pulse height, capped to 16 bits.                    */
-    *out_level = (uint16_t)(pulse_mean > 65535u ? 65535u : pulse_mean);
-
-    return true;
+    return demod1090_core_detect_preamble(
+        s_ctx.sample_rate_hz,
+        s_ctx.fp_samples_per_us,
+        m, n, start, out_score, out_level);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -318,64 +260,10 @@ static bool detect_preamble(const uint16_t *m, uint32_t n, uint32_t start,
 static int slice_bits(const uint16_t *m, uint32_t n, uint32_t start,
                       int want_bits, uint8_t *out_data)
 {
-    const uint64_t sp_us   = s_ctx.fp_samples_per_us;          /* samples/µs fp */
-    const uint64_t bit_fp  = (uint64_t)(DEMOD_BIT_US     * (double)sp_us); /* 1 bit  */
-    const uint64_t half_fp = (uint64_t)(DEMOD_HALFBIT_US * (double)sp_us); /* ½ bit  */
-
-    /* Data starts 8 µs after the preamble start. Carry it as a fixed-point     */
-    /* absolute sample position relative to the buffer origin.                  */
-    uint64_t pos = ((uint64_t)start << DEMOD_FP_SHIFT) +
-                   (uint64_t)(DEMOD_PREAMBLE_US * (double)sp_us);
-
-    /* Clear the destination so unused long-frame bytes are deterministic when  */
-    /* the caller only keeps the short-frame prefix.                            */
-    memset(out_data, 0, MODES_LONG_BYTES);
-
-    int bits_done = 0;
-    if (s_ctx.sample_rate_hz == 2000000u) {
-        /* Exact 2 MS/s equivalence to the legacy 32.32 bit-slicer:
-         * preamble is 16 samples, first/second half-centres round to
-         * start+17+2*b and start+18+2*b. No RF criteria changed. */
-        uint32_t first = start + 17u;
-        for (int b = 0; b < want_bits; ++b, first += 2u) {
-            if (first + 1u >= n) break;
-            if (m[first] > m[first + 1u]) {
-                out_data[b >> 3] |= (uint8_t)(1u << (7 - (b & 7)));
-            }
-            ++bits_done;
-        }
-        return bits_done;
-    }
-    for (int b = 0; b < want_bits; ++b) {
-
-        /* Integer sample index of this bit's first and second half centres.    */
-        /* Sampling a quarter-bit into each half lands squarely on the plateau.  */
-        /* Round-to-nearest (add ½ a sample before the shift) is essential here: */
-        /* at 2.4 samples/bit the centres land on fractional sample positions,   */
-        /* and a plain truncation would bias us a full sample earlier — onto the */
-        /* previous symbol's tail — and corrupt every bit.                       */
-        const uint64_t first_fp  = pos + (half_fp >> 1) + (DEMOD_FP_ONE >> 1);  /* ¼ bit */
-        const uint64_t second_fp = pos + half_fp + (half_fp >> 1) + (DEMOD_FP_ONE >> 1); /* ¾ bit */
-        const uint32_t i_first   = (uint32_t)(first_fp  >> DEMOD_FP_SHIFT);
-        const uint32_t i_second  = (uint32_t)(second_fp >> DEMOD_FP_SHIFT);
-
-        /* Bounds check — if the long frame runs off the end of this block we   */
-        /* stop here and let the caller treat what we have as a short frame.    */
-        if (i_second >= n) {
-            break;
-        }
-
-        /* PPM decision: first-half-louder ⇒ 1. Ties resolve to 0, matching the */
-        /* dump1090 convention (rare, and a tie is almost certainly noise).     */
-        if (m[i_first] > m[i_second]) {
-            out_data[b >> 3] |= (uint8_t)(1u << (7 - (b & 7)));
-        }
-
-        /* Advance one whole bit period and count it.                          */
-        pos += bit_fp;
-        ++bits_done;
-    }
-    return bits_done;
+    return demod1090_core_slice_bits(
+        s_ctx.sample_rate_hz,
+        s_ctx.fp_samples_per_us,
+        m, n, start, want_bits, out_data);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -421,18 +309,20 @@ static void emit_frame(const uint8_t *data, int len_bytes, uint8_t score,
  *  @param block_t_us   capture time of the block's first sample
  *  @param rate_hz      sample rate (to map a sample offset back to a timestamp)
  * ═══════════════════════════════════════════════════════════════════════════ */
-static void process_magnitude(const uint16_t *m, uint32_t n,
+static unsigned recovery_pressure; /* DSP-task owned, 0..2 */
+
+static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
                               int64_t block_t_us, uint32_t rate_hz,
                               uint64_t first_pair, bool sample_clock_valid,
-                              uint64_t cal_first_ticks, uint32_t cal_rate_sps)
+                              uint64_t cal_first_ticks, uint32_t cal_rate_sps,
+                              bool continuous)
 {
     /* Magnitude samples spanned by a full preamble+long frame, by just the     */
     /* preamble, and by a short (56-bit) frame. Precomputed once and reused for  */
     /* both the per-hit skip distance and the scan-window limit below.           */
     const uint32_t full_span =
         (uint32_t)(DEMOD_FULL_FRAME_US * (double)rate_hz / 1e6) + 4;
-    const uint32_t preamble_span =
-        (uint32_t)(DEMOD_PREAMBLE_US * (double)rate_hz / 1e6);
+
     const uint32_t short_span =
         (uint32_t)((DEMOD_PREAMBLE_US + (double)MODES_SHORT_BITS * DEMOD_BIT_US)
                    * (double)rate_hz / 1e6) + 4;
@@ -443,13 +333,30 @@ static void process_magnitude(const uint16_t *m, uint32_t n,
     /* then classify as short or skip. Limiting the window to the long span      */
     /* instead would silently drop every short frame in the last ~110 µs of      */
     /* every block — a real recall loss on continuous air.                       */
-    if (n <= short_span) {
-        /* Block too small to contain even one short frame; nothing to do.      */
-        return;
-    }
+    const bool carry_enabled =
+        continuous && rate_hz == 2000000u;
+
+    if (carry_enabled ? n < 240u : n <= short_span)
+        return 0;
 
     /* Local counters batched so we touch the mutex once per block, not per hit.*/
+    static modes_icao_cache_t icao_cache;
     uint64_t local_preambles = 0;
+    uint64_t local_incomplete = 0;
+    uint64_t local_unsupported = 0;
+    uint64_t local_crc_failed = 0;
+    uint64_t local_unknown_icao = 0;
+    uint64_t local_validated = 0;
+    uint64_t local_phase_recovered = 0;
+    uint64_t local_crc_recovered = 0;
+    uint64_t local_reference_preambles = 0;
+    uint64_t local_reference_valid = 0;
+    uint64_t local_weak_recovered = 0;
+    uint64_t local_df11_overlay = 0;
+    uint32_t local_df[32] = {0};
+    uint16_t unknown_df[32]={0},unknown_quality[4]={0},unknown_level[4]={0},unknown_symbol[4]={0};
+    uint32_t local_header=0,local_noise_skip=0,local_df11_direct=0;
+    uint16_t contrast_valid[4]={0},contrast_rejected[4]={0};
 
     /* Per-bit sample stride in microseconds, used to timestamp each frame at   */
     /* its true preamble position rather than the block start.                  */
@@ -457,58 +364,74 @@ static void process_magnitude(const uint16_t *m, uint32_t n,
 
     /* Scan window: leave room for at least a short frame after every candidate. */
     /* (Longer candidates that overrun the tail are truncated by slice_bits.)    */
-    const uint32_t scan_end = n - short_span;
+    const uint32_t scan_end = carry_enabled
+        ? n - 239u
+        : n - short_span;
 
-    /* ── COARSE PRE-GATE (performance) ───────────────────────────────────────
-     * detect_preamble() is invoked at EVERY sample index, and each call does ~9
-     * fixed-point index computes + 9 magnitude loads + several compares. On quiet
-     * air the overwhelming majority of positions are noise and can be rejected by
-     * a SINGLE cheap comparison before paying for the full correlation.
-     *
-     * The gate must be STRICTLY WEAKER than detect_preamble's own checks so it can
-     * never reject a position the real detector would accept (zero recall loss).
-     *
-     * detect_preamble requires every pulse (including the first, p0) to exceed the
-     * strongest valley, and the valleys are >= 0 — so a real preamble's first
-     * pulse magnitude is well above the block's noise floor. p0 is sampled a
-     * quarter-bit into PULSE0 (t=0), which at our ~2.4 samples/µs lands within one
-     * sample of `start`. To stay provably permissive regardless of the exact
-     * rounding, the gate inspects the SMALL NEIGHBOURHOOD around the start sample
-     * (start..start+2) and keeps the position if ANY of those equals/exceeds the
-     * floor. That window strictly contains wherever p0 actually samples, so the
-     * gate can never discard a position detect_preamble would have accepted.
-     *
-     * The floor is a low fraction of the block's mean magnitude (mean/4): a genuine
-     * pulse towers over the mean, so the gate only ever drops obviously-quiet air.
-     */
-    uint64_t mag_sum = 0;
-    for (uint32_t k = 0; k < n; ++k) {
-        mag_sum += m[k];
-    }
-    const uint16_t mag_mean  = (uint16_t)(mag_sum / (n ? n : 1u));
-    const uint16_t gate_floor = (uint16_t)(mag_mean >> 2);   /* mean/4 */
-
+    /* At most one recovery attempt per 128 input samples. */
+    unsigned shift=recovery_pressure;
+    uint32_t phase_budget = (n / 128u) >> shift;
+    uint32_t reference_budget = (n / 256u) >> shift;
+    uint32_t repair_budget = (n / 128u) >> shift;
+    uint32_t weak_budget = (n / 128u) >> shift;
+#if ADSBIN_HEADER_RECOVERY
+    uint32_t header_budget = (n / 512u) >> shift;
+#endif
+#if ADSBIN_REFERENCE_RECOVERY
+    uint32_t advanced_budget = (n / 128u) >> shift;
+    uint32_t split_budget = shift ? 0u : n / 512u;
+    uint64_t local_advanced = 0, local_split = 0, local_split_valid = 0;
+#endif
     uint32_t j = 0;
     while (j < scan_end) {
 
         uint8_t  score = 0;
         uint16_t level = 0;
+        bool reference_hit = false;
+#if ADSBIN_REFERENCE_RECOVERY
+        bool split_hit = false;
+#endif
 
-        /* Coarse pre-gate: a real preamble's first pulse sits within start..start+2.
-         * If that whole neighbourhood is down in the noise, no preamble can begin
-         * here — skip the expensive correlation. This single (≤3-load) compare
-         * eliminates the vast majority of full detect_preamble() calls on quiet air.
-         * The window strictly covers p0's sample point, so it is provably permissive.
+        /*
+         * Necessary condition of the 2 MS/s detector.
+         * Never reject a candidate based on block-average power.
          */
-        if (m[j] <= gate_floor && m[j + 1] <= gate_floor && m[j + 2] <= gate_floor) {
-            ++j;
-            continue;
+        if (rate_hz == 2000000u &&
+            (m[j] <= m[j+1u] || m[j+1u] >= m[j+2u] ||
+             m[j+2u] <= m[j+3u] || m[j+7u] <= m[j+8u] ||
+             m[j+8u] >= m[j+9u])) {
+#if ADSBIN_REFERENCE_RECOVERY
+            if (split_budget && m[j]>512u && m[j+1u]>512u &&
+                m[j]>m[j+4u] && m[j+1u]>m[j+4u] && n-j>=240u &&
+                (uint32_t)m[j]+m[j+1u] > 3u*(uint32_t)m[j+4u]+1024u &&
+                (uint32_t)m[j+2u]+m[j+3u] > 3u*(uint32_t)m[j+5u]+1024u &&
+                demod1090_core_split_preamble(m,n,j,&score,&level)) {
+                --split_budget;
+                ++local_split;
+                split_hit=true;
+            } else
+#endif
+            {
+                ++j;
+                continue;
+            }
         }
 
         /* Full preamble correlation. On a miss, step one sample and keep hunting.*/
-        if (!detect_preamble(m, n, j, &score, &level)) {
-            ++j;
-            continue;
+        if (
+#if ADSBIN_REFERENCE_RECOVERY
+            !split_hit &&
+#endif
+            !detect_preamble(m, n, j, &score, &level)) {
+            /* Both detectors share the pulse gate above. */
+            if (rate_hz != 2000000u || !reference_budget ||
+                !demod1090_core_reference_preamble(m, n, j, &score, &level)) {
+                ++j;
+                continue;
+            }
+            --reference_budget;
+            ++local_reference_preambles;
+            reference_hit = true;
         }
 
         /* Threshold the correlation quality against the configured minimum.    */
@@ -520,12 +443,16 @@ static void process_magnitude(const uint16_t *m, uint32_t n,
         ++local_preambles;
 
         /* Timestamp this frame: block start plus the preamble's sample offset. */
-        const int64_t rx_us = block_t_us + (int64_t)((double)j * us_per_sample + 0.5);
+        const int64_t rx_us = block_t_us + (rate_hz == 2000000u
+            ? (int64_t)((j+1u)/2u)
+            : (int64_t)((double)j * us_per_sample + 0.5));
         /* 12 MHz Beast time from preamble sample number (not USB callback).
          * Split division before multiplication to avoid long-uptime overflow. */
         const uint64_t sample = first_pair + j;
-        uint64_t beast_ticks = ((sample / rate_hz) * 12000000ULL +
-            ((sample % rate_hz) * 12000000ULL) / rate_hz) & 0xFFFFFFFFFFFFULL;
+        uint64_t beast_ticks = (rate_hz == 2000000u
+            ? sample * 6ULL
+            : (sample / rate_hz) * 12000000ULL +
+              ((sample % rate_hz) * 12000000ULL) / rate_hz) & 0xFFFFFFFFFFFFULL;
         bool clock_valid = sample_clock_valid;
 #if defined(CONFIG_ADSBIN_MLAT_CALIBRATE_THROUGHPUT)
         /* Rate snapshot is from the exact IQ block used for decoding.
@@ -540,53 +467,353 @@ static void process_magnitude(const uint16_t *m, uint32_t n,
         (void)cal_rate_sps;
 #endif
 
-        /* Slice the maximum 112 bits; the DF tells us if it is really short.   */
         uint8_t data[MODES_LONG_BYTES];
-        int got = slice_bits(m, n, j, MODES_LONG_BITS, data);
+        bool primary_valid=false;
+#if ADSBIN_REFERENCE_PRIMARY
+        if (rate_hz==2000000u && !recovery_pressure) {
+            unsigned bits=0;
+            uint16_t signal=0,weakest=0;
+            if (demod1090_core_reference_slice(m,n,j,false,data,&bits,&signal,&weakest) &&
+                bits==112u && (data[0]>>3)==17u &&
+                adsbin_modes_crc_es_valid(data,14u)) {
+                uint32_t addr=((uint32_t)data[1]<<16)|((uint32_t)data[2]<<8)|data[3];
+                primary_valid=modes_icao_known(&icao_cache,addr,rx_us);
+            }
+        }
+#endif
+        int got = primary_valid ? 112 : slice_bits(m, n, j,
+            rate_hz == 2000000u ? 5 : MODES_LONG_BITS, data);
+        unsigned frame_len = got >= 5 ? modes_transport_length(data[0] >> 3) : 0u;
+        unsigned hard_len=frame_len;
+        uint32_t hard_sum=0;
+        bool have_hard_sum=false;
+        if (!primary_valid && frame_len && rate_hz == 2000000u){
+            got=demod1090_core_slice_quality(m,n,j,frame_len*8u,data,&hard_sum);
+            have_hard_sum=got==(int)(frame_len*8u);
+        }
+        unsigned failure = got < 5 ? 1u : !frame_len ? 2u :
+            got < (int)(frame_len * 8u) ? 1u : 3u;
+        bool valid = failure == 3u &&
+            modes_transport_validate(&icao_cache, data, frame_len, rx_us);
 
-        /* Default skip: at minimum step past the preamble so we never re-detect */
-        /* the same sync burst, even if this candidate slices to nothing usable. */
-        uint32_t advance = preamble_span;
+        bool unknown_icao = !valid && failure==3u &&
+            modes_transport_unknown_icao(&icao_cache,data,frame_len,rx_us);
+        unsigned initial_df=got>=5 ? data[0]>>3 : 0u;
+        uint32_t header_sum=0,header_min=UINT32_MAX;
+        unsigned header_bit=0;
+        if(!valid && rate_hz==2000000u){
+            for(unsigned b=0;b<5u;++b){
+                const uint16_t *p=m+j+16u+2u*b;
+                uint32_t d=p[0]>p[1]?p[0]-p[1]:p[1]-p[0];
+                header_sum+=d;
+                if(d<header_min){header_min=d;header_bit=b;}
+            }
+        }
+        (void)header_bit;
+        bool recovery_noise=false;
+#if ADSBIN_RECOVERY_NOISE_GATE
+        recovery_noise=rate_hz==2000000u && score<64u && header_sum<5u*256u;
+#endif
+        /* Full-frame contrast on failed complete hard slices. Never reject
+         * already validated frames on contrast. */
+        uint32_t frame_mean=UINT32_MAX;
+        if(have_hard_sum)frame_mean=hard_sum/(hard_len*8u);
+#if ADSBIN_FRAME_CONTRAST_GATE
+        if(unknown_icao && initial_df!=11u && frame_mean<ADSBIN_CONTRAST_MIN)
+            recovery_noise=true;
+#endif
+#if ADSBIN_PROGRESSIVE_RECOVERY
+        if(unknown_icao && initial_df!=11u && header_sum<5u*ADSBIN_CONTRAST_MIN &&
+           frame_mean<1275u)recovery_noise=true;
+#endif
+        if(recovery_noise)++local_noise_skip;
 
-        /* Decide short vs long from the downlink format (data[0] >> 3). DF 0,  */
-        /* 4, 5, 11 are 56-bit; everything else (16,17,18,19,20,21,24) is 112.  */
-        /* This mirrors the Mode-S spec and lets the decoder skip re-checking.  */
-        if (got >= MODES_SHORT_BITS) {
-            const uint8_t df = (uint8_t)(data[0] >> 3);
+        /* A single phase retry per candidate, with a hard per-block budget.
+         * Try the original length when known; otherwise try long only.
+         * Never use corrected address parity to establish trust. */
+        if (!valid && !recovery_noise && rate_hz == 2000000u && phase_budget) {
+            unsigned retry_len = frame_len == 7u ? 7u : 14u;
+            uint8_t corrected[MODES_LONG_BYTES];
+            --phase_budget;
+            if (demod1090_core_phase_retry(m, n, j, retry_len * 8u, corrected)) {
+                uint8_t retry_df = corrected[0] >> 3;
+                if (((retry_len == 14u && (retry_df == 17u || retry_df == 18u)) ||
+                     (retry_len == 7u && retry_df == 11u) ||
+                     (retry_len == 14u && (retry_df==16u||retry_df==20u||retry_df==21u)) ||
+                     (retry_len == 7u && (retry_df==0u||retry_df==4u||retry_df==5u))) &&
+                    modes_transport_validate(&icao_cache, corrected, retry_len, rx_us)) {
+                    memcpy(data, corrected, retry_len);
+                    frame_len = retry_len;
+                    valid = true;
+                    ++local_phase_recovered;
+                }
+            }
+        }
+        /* Single-bit repair for DF17, including a damaged ICAO address.
+         * Require a weak symbol and an independently known repaired address.
+         * No DF correction, cache learning or timestamp changes. */
+        if (!valid && failure == 3u && rate_hz == 2000000u &&
+            frame_len == 14u && (data[0] >> 3) == 17u && repair_budget) {
+            --repair_budget;
+            uint32_t syndrome;
+            if (adsbin_modes_crc_syndrome(data, 14u, &syndrome)) {
+                int bit = adsbin_modes_crc_repair_position(syndrome);
+                if (bit >= 5) {
+                    const uint16_t *p = m+j+16u+2u*(unsigned)bit;
+                    uint32_t delta = p[0]>p[1] ? p[0]-p[1] : p[1]-p[0];
+                    if (delta*4u <= level) {
+                        uint8_t mask = (uint8_t)(1u<<(7u-((unsigned)bit&7u)));
+                        data[(unsigned)bit>>3] ^= mask;
+                        uint32_t repaired_addr = ((uint32_t)data[1]<<16) |
+                            ((uint32_t)data[2]<<8) | data[3];
+                        valid = modes_icao_known(&icao_cache, repaired_addr, rx_us) &&
+                                adsbin_modes_crc_es_valid(data, 14u);
+                        if (valid) ++local_crc_recovered;
+                        else data[(unsigned)bit>>3] ^= mask;
+                    }
+                }
+            }
+        }
+        /* Short DF11: try only the weakest address/parity symbol.
+         * Known address and zero full parity required; no trust renewal. */
+        if(!valid && failure==3u && frame_len==7u && (data[0]>>3)==11u &&
+           rate_hz==2000000u && repair_budget){
+            --repair_budget;
+            unsigned bit=8u;
+            uint32_t weakest=UINT32_MAX;
+            for(unsigned b=8u;b<56u;++b){
+                const uint16_t *p=m+j+16u+2u*b;
+                uint32_t d=p[0]>p[1]?p[0]-p[1]:p[1]-p[0];
+                if(d<weakest){weakest=d;bit=b;}
+            }
+            if(weakest<256u && weakest*4u<=level){
+                uint8_t mask=(uint8_t)(1u<<(7u-(bit&7u)));
+                data[bit>>3]^=mask;
+                uint32_t addr=((uint32_t)data[1]<<16)|((uint32_t)data[2]<<8)|data[3];
+                uint32_t crc;
+                valid=modes_icao_known(&icao_cache,addr,rx_us) &&
+                    adsbin_modes_crc_syndrome(data,7u,&crc) && crc==0u;
+                if(valid)++local_crc_recovered;
+                else data[bit>>3]^=mask;
+            }
+        }
+        /* Keep the previously verified single-bit recovery path first.
+         * Weak-bit retry is a separate, bounded direct-parity fallback. */
+        if (!valid && failure == 3u && rate_hz == 2000000u &&
+            frame_len == 14u && (data[0] >> 3) == 17u && weak_budget) {
+            uint32_t addr = ((uint32_t)data[1]<<16) |
+                            ((uint32_t)data[2]<<8) | data[3];
+            --weak_budget;
+            uint8_t weak_data[MODES_LONG_BYTES];
+            if (modes_icao_known(&icao_cache, addr, rx_us) &&
+                demod1090_core_weak_retry(m, n, j, 112u, level, weak_data) &&
+                memcmp(weak_data, data, 4u) == 0 &&
+                adsbin_modes_crc_es_valid(weak_data, 14u)) {
+                memcpy(data, weak_data, 14u);
+                valid = true;
+                ++local_weak_recovered;
+            }
+        }
+#if ADSBIN_HEADER_RECOVERY
+        if(!valid && rate_hz==2000000u && header_budget && !recovery_pressure &&
+           n-j>=240u && header_min<256u && header_min*4u<=level &&
+           header_sum>=1024u && score>=64u){
+            unsigned alternate_df=initial_df^(1u<<(4u-header_bit));
+            unsigned len=alternate_df==11u?7u:
+                (alternate_df==17u||alternate_df==18u)?14u:0u;
+            if(len){
+                --header_budget;
+                uint8_t alternate[14];
+                if(slice_bits(m,n,j,(int)(len*8u),alternate)==(int)(len*8u)){
+                    alternate[0]^=(uint8_t)(1u<<(7u-header_bit));
+                    uint32_t crc,addr=((uint32_t)alternate[1]<<16)|
+                        ((uint32_t)alternate[2]<<8)|alternate[3];
+                    if((alternate[0]>>3)==alternate_df &&
+                       modes_icao_known(&icao_cache,addr,rx_us) &&
+                       adsbin_modes_crc_syndrome(alternate,len,&crc) && crc==0u){
+                        memcpy(data,alternate,len);frame_len=len;valid=true;
+                        ++local_header;
+                    }
+                }
+            }
+        }
+#endif
+#if ADSBIN_REFERENCE_RECOVERY
+        /* Two reference-style attempts, only after the established decoder
+         * fails. This preserves weak frames already accepted by that path.
+         * No frame may bypass transport validation or CRC revalidation. */
+        if (!valid && !recovery_noise && rate_hz==2000000u && advanced_budget &&
+            n-j>=240u) {
+            --advanced_budget;
+            for (unsigned attempt=0;attempt<2u && !valid;++attempt) {
+                uint8_t candidate[14];
+                unsigned bits=0;
+                uint16_t signal=0,weakest=UINT16_MAX;
+                if (!demod1090_core_reference_slice(m,n,j,attempt!=0,
+                    candidate,&bits,&signal,&weakest)) continue;
+                unsigned len=bits/8u;
+                unsigned df=candidate[0]>>3;
+                if (modes_transport_validate(&icao_cache,candidate,len,rx_us)) {
+                    valid=true;
+                    if (attempt) ++local_phase_recovered;
+                    else ++local_weak_recovered;
+                } else if (len==14u && (df==17u || df==18u)) {
+                    uint32_t syndrome;
+                    if (adsbin_modes_crc_syndrome(candidate,len,&syndrome)) {
+                        int bit=adsbin_modes_crc_repair_position(syndrome);
+                        if (bit>=5) {
+                            const uint16_t *p=m+j+16u+2u*(unsigned)bit;
+                            uint32_t delta=p[0]>p[1] ? p[0]-p[1] : p[1]-p[0];
+                            uint8_t mask=(uint8_t)(1u<<(7u-((unsigned)bit&7u)));
+                            candidate[(unsigned)bit>>3]^=mask;
+                            uint32_t addr=((uint32_t)candidate[1]<<16)|
+                                ((uint32_t)candidate[2]<<8)|candidate[3];
+                            /* Relax to half the preamble level for known
+                             * DF17; unknown DF17/DF18 only payload/parity,
+                             * weakest symbol and strong frame-wide contrast.
+                             * Repaired frames never establish ICAO trust. */
+                            bool known=df==17u && modes_icao_known(&icao_cache,addr,rx_us);
+                            bool confidence=(known && delta*2u<=level) ||
+                                (bit>=32 && (unsigned)bit==weakest &&
+                                 delta<256u && signal>=2550u);
+                            if (confidence && adsbin_modes_crc_es_valid(candidate,len)) {
+                                valid=true;
+                                ++local_crc_recovered;
+                            }
+                        }
+                    }
+                }
+                if (valid) {
+                    memcpy(data,candidate,len);
+                    frame_len=len;
+                    ++local_advanced;
+                }
+            }
+        }
+#endif
+#if ADSBIN_TWO_BIT_RECOVERY
+        if (!valid && failure==3u && frame_len==14u && (data[0]>>3)==17u &&
+            rate_hz==2000000u && !recovery_pressure && repair_budget) {
+            --repair_budget;
+            uint32_t addr=((uint32_t)data[1]<<16)|((uint32_t)data[2]<<8)|data[3];
+            if (modes_icao_known(&icao_cache,addr,rx_us)) {
+                unsigned first=112u,second=112u;
+                uint32_t best=UINT32_MAX,next=UINT32_MAX,sum=0;
+                for(unsigned b=0;b<112u;++b){
+                    const uint16_t *p=m+j+16u+2u*b;
+                    uint32_t d=p[0]>p[1]?p[0]-p[1]:p[1]-p[0];
+                    sum+=d;
+                    if(b<32u)continue;
+                    if(d<best){next=best;second=first;best=d;first=b;}
+                    else if(d<next){next=d;second=b;}
+                }
+                if(first<112u && second<112u && next<256u &&
+                   next*4u<=level && sum>=112u*2550u){
+                    uint8_t a=(uint8_t)(1u<<(7u-(first&7u)));
+                    uint8_t b=(uint8_t)(1u<<(7u-(second&7u)));
+                    data[first>>3]^=a; data[second>>3]^=b;
+                    if(adsbin_modes_crc_es_valid(data,14u)){
+                        valid=true;++local_crc_recovered;
+                    }else{data[first>>3]^=a;data[second>>3]^=b;}
+                }
+            }
+        }
+#endif
+        if (!valid) {
+            if (failure == 1u) ++local_incomplete;
+            else if (failure == 2u) ++local_unsupported;
+            else {
+                ++local_crc_failed;
+                if(frame_mean!=UINT32_MAX)++contrast_rejected[frame_mean<256u?0u:frame_mean<768u?1u:frame_mean<1275u?2u:3u];
+                if(unknown_icao){
+                    ++local_unknown_icao;
+                    ++unknown_df[initial_df];
+                    ++unknown_quality[score>>6];
+                    ++unknown_level[level<1024u?0u:level<4096u?1u:level<16384u?2u:3u];
+                    uint32_t mean=header_sum/5u;
+                    ++unknown_symbol[mean<256u?0u:mean<1275u?1u:mean<4096u?2u:3u];
+                }
+            }
+            ++j;
+            continue;
+        }
 
-            /* Is this a 56-bit downlink format?                                */
-            bool is_short_df = (df == 0 || df == 4 || df == 5 || df == 11);
-
-            if (is_short_df) {
-                /* A genuine short frame: bytes [0..6] are the whole thing.     */
-                emit_frame(data, MODES_SHORT_BYTES, score, level, rx_us,
-                           beast_ticks, clock_valid);
-                advance = short_span;
-            } else if (got >= MODES_LONG_BITS) {
-                /* A long-format frame and we sliced all 112 bits — emit it.    */
-                emit_frame(data, MODES_LONG_BYTES, score, level, rx_us,
-                           beast_ticks, clock_valid);
-                advance = full_span;
-            } else {
-                /* A long-format candidate truncated by the block tail. Its     */
-                /* first 7 bytes are NOT a valid short frame, so we DROP it      */
-                /* rather than emit garbage; it will not be re-acquired from this*/
-                /* block. We still step past the preamble we consumed.          */
-                advance = short_span;
+        ++local_validated;
+        if(rate_hz==2000000u && n-j>=16u+16u*frame_len){
+            uint32_t sum=hard_sum,bits=frame_len*8u;
+            if(!have_hard_sum || frame_len!=hard_len){
+                sum=0;
+                for(unsigned bit=0;bit<bits;++bit){
+                    const uint16_t *p=m+j+16u+2u*bit;
+                    sum+=p[0]>p[1]?p[0]-p[1]:p[1]-p[0];
+                }
+            }
+            uint32_t mean=sum/bits;
+            ++contrast_valid[mean<256u?0u:mean<768u?1u:mean<1275u?2u:3u];
+        }
+#if ADSBIN_REFERENCE_RECOVERY
+        if (split_hit) ++local_split_valid;
+#endif
+        ++local_df[data[0] >> 3];
+        if (reference_hit) ++local_reference_valid;
+        if ((data[0] >> 3) == 11u) {
+            uint32_t syndrome;
+            if (adsbin_modes_crc_syndrome(data, 7u, &syndrome)){
+                if(syndrome)++local_df11_overlay;
+                else ++local_df11_direct;
             }
         }
 
-        /* Jump past this frame's own samples so its PPM data is never mistaken  */
-        /* for the next preamble. advance is always >= one preamble.             */
-        j += advance;
+        emit_frame(data, (int)frame_len, score, level,
+                   rx_us, beast_ticks, clock_valid);
+
+        /*
+         * Advance exactly past a validated frame at 2 MS/s.
+         * Retain the conservative geometry for other sample rates.
+         */
+        j += (rate_hz == 2000000u)
+            ? (16u + frame_len * 16u)
+            : (frame_len == MODES_SHORT_BYTES
+                ? short_span : full_span);
     }
 
     /* Fold the per-block preamble tally into the shared stats once.            */
     if (local_preambles) {
         stats_lock();
         s_ctx.stats.preambles_detected += local_preambles;
+        s_ctx.stats.candidates_incomplete += local_incomplete;
+        s_ctx.stats.candidates_unsupported_df += local_unsupported;
+        s_ctx.stats.candidates_crc_failed += local_crc_failed;
+        s_ctx.stats.candidates_unknown_icao += local_unknown_icao;
+        s_ctx.stats.frames_validated += local_validated;
+        s_ctx.stats.phase_recovered += local_phase_recovered;
+        s_ctx.stats.crc_recovered += local_crc_recovered;
+        s_ctx.stats.reference_preambles += local_reference_preambles;
+        s_ctx.stats.reference_valid += local_reference_valid;
+        s_ctx.stats.weak_recovered += local_weak_recovered;
+        s_ctx.stats.df11_overlay += local_df11_overlay;
+#if ADSBIN_REFERENCE_RECOVERY
+        s_ctx.stats.advanced_recovered += local_advanced;
+        s_ctx.stats.split_candidates += local_split;
+        s_ctx.stats.split_recovered += local_split_valid;
+#endif
+        s_ctx.stats.header_recovered+=local_header;
+        s_ctx.stats.noise_recovery_skipped+=local_noise_skip;
+        s_ctx.stats.df11_direct+=local_df11_direct;
+        for (unsigned df=0; df<32u; ++df){
+            s_ctx.stats.validated_df[df] += local_df[df];
+            s_ctx.stats.unknown_df[df] += unknown_df[df];
+        }
+        for(unsigned k=0;k<4u;++k){
+            s_ctx.stats.unknown_quality[k]+=unknown_quality[k];
+            s_ctx.stats.unknown_level[k]+=unknown_level[k];
+            s_ctx.stats.unknown_symbol[k]+=unknown_symbol[k];
+            s_ctx.stats.frame_contrast_valid[k]+=contrast_valid[k];
+            s_ctx.stats.frame_contrast_rejected[k]+=contrast_rejected[k];
+        }
         stats_unlock();
     }
+    return j;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -599,7 +826,11 @@ static void process_magnitude(const uint16_t *m, uint32_t n,
 static void demod_task(void *arg)
 {
     (void)arg;
+    demod_stream_t stream_state = {0};
     s_ctx.task_alive = true;
+#if DEMOD1090_PROFILE
+    unsigned pressured_blocks=0, high_blocks=0;
+#endif
     ESP_LOGI(TAG, "demod task up on core %d", (int)xPortGetCoreID());
 
     while (s_ctx.running) {
@@ -632,8 +863,10 @@ static void demod_task(void *arg)
         /* context (not function statics) so a stop()/start() cycle starts fresh*/
         /* and never reports a phantom gap across the restart boundary.         */
         uint64_t dropped = 0;
-        if (s_ctx.have_seq && blk_seq > s_ctx.last_seq + 1) {
-            dropped = (uint64_t)(blk_seq - s_ctx.last_seq - 1);
+        if (s_ctx.have_seq) {
+            uint32_t distance = blk_seq - s_ctx.last_seq;
+            if (distance > 1u && distance < 0x80000000u)
+                dropped = distance - 1u;
         }
         s_ctx.last_seq = blk_seq;
         s_ctx.have_seq = true;
@@ -653,6 +886,12 @@ static void demod_task(void *arg)
         /* Return the ring item NOW — we have copied everything we need into the*/
         /* scratch magnitude buffer and never retain the borrowed samples.      */
         vRingbufferReturnItem(s_ctx.iq_ring, item);
+        size_t free_item = xRingbufferGetCurFreeSize(s_ctx.iq_ring);
+        recovery_pressure = free_item < 32768u ? 2u : free_item < 65536u ? 1u : 0u;
+#if DEMOD1090_PROFILE
+        if(recovery_pressure)++pressured_blocks;
+        if(recovery_pressure==2u)++high_blocks;
+#endif
 
         /* Roll the consumed/dropped/sample counters in one locked section.     */
         stats_lock();
@@ -666,23 +905,71 @@ static void demod_task(void *arg)
         uint32_t prof_c2 = esp_cpu_get_cycle_count();
 #endif
         if (n_samples) {
-            process_magnitude(s_ctx.mag, n_samples, t_cap, s_ctx.sample_rate_hz,
-                              first_pair, sample_clock_valid,
-                              cal_first_ticks, cal_rate_sps);
+#if !defined(CONFIG_ADSBIN_MLAT_CALIBRATE_THROUGHPUT)
+            if (s_ctx.sample_rate_hz == 2000000u) {
+                if (!demod_stream_contiguous(
+                        &stream_state, blk_seq,
+                        first_pair, sample_clock_valid)) {
+                    demod_stream_reset(&stream_state);
+                }
+
+                const uint32_t prefix = stream_state.count;
+                uint64_t origin_pair = first_pair;
+                int64_t origin_us = t_cap;
+
+                if (prefix) {
+                    memmove(s_ctx.mag + prefix, s_ctx.mag,
+                            n_samples * sizeof(uint16_t));
+                    memcpy(s_ctx.mag, stream_state.samples,
+                           prefix * sizeof(uint16_t));
+
+                    origin_pair -= prefix;
+                    origin_us = stream_state.first_us;
+                }
+
+                const uint32_t total = prefix + n_samples;
+
+                const uint32_t consumed = process_magnitude(
+                    s_ctx.mag, total, origin_us,
+                    s_ctx.sample_rate_hz, origin_pair,
+                    sample_clock_valid, 0, 0, true);
+
+                demod_stream_save(
+                    &stream_state, s_ctx.mag, total,
+                    consumed, blk_seq, origin_pair,
+                    origin_us, sample_clock_valid);
+            } else
+#endif
+            {
+                demod_stream_reset(&stream_state);
+                process_magnitude(
+                    s_ctx.mag, n_samples, t_cap,
+                    s_ctx.sample_rate_hz, first_pair,
+                    sample_clock_valid,
+                    cal_first_ticks, cal_rate_sps, false);
+            }
+        } else {
+            demod_stream_reset(&stream_state);
         }
 #if DEMOD1090_PROFILE
         uint32_t prof_c3 = esp_cpu_get_cycle_count();
-        /* Accumulate and report once per second so the log is readable. The
-         * cycle CSR is per-core and monotonic; unsigned subtraction handles wrap. */
-        static uint64_t s_mag_cyc = 0, s_scan_cyc = 0, s_blocks = 0;
-        s_mag_cyc  += (uint32_t)(prof_c1 - prof_c0);
-        s_scan_cyc += (uint32_t)(prof_c3 - prof_c2);
-        if (++s_blocks >= 73) {   /* ~1 s of blocks at 2.4 Msps / 32 KiB URBs */
-            ESP_LOGI(TAG, "PROFILE/blk: magnitude=%llu cyc  preamble-scan=%llu cyc  (n=%llu)",
-                     (unsigned long long)(s_mag_cyc / s_blocks),
-                     (unsigned long long)(s_scan_cyc / s_blocks),
-                     (unsigned long long)s_blocks);
-            s_mag_cyc = s_scan_cyc = s_blocks = 0;
+        /* Publish numeric totals only. Reporting belongs to Core 1. */
+        static unsigned profile_count;
+        static uint64_t mag_cycles,scan_cycles;
+        mag_cycles+=(uint32_t)(prof_c1-prof_c0);
+        scan_cycles+=(uint32_t)(prof_c3-prof_c2);
+        if(++profile_count>=128u){
+            unsigned watermark=(unsigned)uxTaskGetStackHighWaterMark(NULL);
+            stats_lock();
+            s_ctx.stats.profile_mag_cycles+=mag_cycles;
+            s_ctx.stats.profile_scan_cycles+=scan_cycles;
+            s_ctx.stats.profile_blocks+=profile_count;
+            s_ctx.stats.pressure_blocks+=pressured_blocks;
+            s_ctx.stats.pressure_high_blocks+=high_blocks;
+            s_ctx.stats.stack_free_bytes=watermark;
+            stats_unlock();
+            profile_count=0;mag_cycles=0;scan_cycles=0;
+            pressured_blocks=0;high_blocks=0;
         }
 #endif
     }
@@ -739,12 +1026,24 @@ esp_err_t demod1090_init(const demod1090_config_t *cfg)
         return ESP_ERR_NO_MEM;
     }
 
-    /* Build the 64 KiB magnitude LUT.                                          */
+    /* Build the 32 KiB magnitude LUT.                                          */
     esp_err_t err = build_mag_lut();
     if (err != ESP_OK) {
         vSemaphoreDelete(s_ctx.stats_mux);
         s_ctx.stats_mux = NULL;
         return err;
+    }
+
+    s_ctx.mag_cap = DEMOD_MAX_IQ_PAIRS + DEMOD_STREAM_TAIL;
+    s_ctx.mag = heap_caps_malloc(s_ctx.mag_cap * sizeof(uint16_t),
+        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!s_ctx.mag) {
+        heap_caps_free(s_ctx.mag_lut);
+        s_ctx.mag_lut = NULL;
+        s_ctx.mag_cap = 0;
+        vSemaphoreDelete(s_ctx.stats_mux);
+        s_ctx.stats_mux = NULL;
+        return ESP_ERR_NO_MEM;
     }
 
     /* Counters start clean.                                                    */
@@ -781,7 +1080,7 @@ esp_err_t demod1090_start(RingbufHandle_t iq_ring, QueueHandle_t out_frame_queue
     /* hard-real-time consumer of IQ, so we live on ADSBIN_CORE_DSP in prod.    */
     BaseType_t ok = xTaskCreatePinnedToCore(
         demod_task, "demod1090",
-        s_ctx.task_stack_size / sizeof(StackType_t),
+        s_ctx.task_stack_size,
         NULL, s_ctx.task_priority, &s_ctx.task,
         s_ctx.task_core_id);
 

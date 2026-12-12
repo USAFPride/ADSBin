@@ -35,7 +35,14 @@ jobs:
       - name: Run offline regression tests
         run: python3 -m unittest discover -s tools/bench/tests -p "test_*.py" -v
 
+      - name: Run native C regressions
+        run: |
+          python3 tools/bench/native/run_crc_tests.py
+          python3 tools/bench/native/run_demod_tests.py
+          python3 tools/bench/native/run_scanner_tests.py
+
   build:
+    needs: host-tests
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -77,3 +84,18 @@ jobs:
             build-validation-${{ matrix.mode }}/log/
             build-validation-${{ matrix.mode }}/adsbin.map
             dependencies.lock
+
+      - name: Save validated firmware
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: firmware-${{ matrix.mode }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            build-validation-${{ matrix.mode }}/adsbin.bin
+            build-validation-${{ matrix.mode }}/bootloader/bootloader.bin
+            build-validation-${{ matrix.mode }}/partition_table/partition-table.bin
+            build-validation-${{ matrix.mode }}/ota_data_initial.bin
+            build-validation-${{ matrix.mode }}/flash_args
+            build-validation-${{ matrix.mode }}/flasher_args.json

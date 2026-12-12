@@ -20,6 +20,8 @@
  */
 #pragma once
 
+#include "demod1090_core.h"
+
 #include <stdint.h>
 #include <stdbool.h>
 #include "freertos/FreeRTOS.h"
@@ -42,15 +44,15 @@ extern "C" {
  *  whose leading edges land at 0.0, 1.0, 3.5 and 4.5 µs. Each data bit is a
  *  1 µs PPM symbol: energy in the first half == 1, energy in the second == 0.
  * ─────────────────────────────────────────────────────────────────────────── */
-#define DEMOD_PREAMBLE_US        8.0    /**< Full preamble window length.        */
-#define DEMOD_BIT_US             1.0    /**< One PPM data-bit symbol period.     */
-#define DEMOD_HALFBIT_US         0.5    /**< Half-bit (the PPM decision window).  */
+
+
+
 
 /* The four preamble pulse leading edges, in microseconds from window start.    */
-#define DEMOD_PULSE0_US          0.0
-#define DEMOD_PULSE1_US          1.0
-#define DEMOD_PULSE2_US          3.5
-#define DEMOD_PULSE3_US          4.5
+
+
+
+
 
 /* ───────────────────────────────────────────────────────────────────────────
  *  Fixed-point sample-phase math.
@@ -60,8 +62,8 @@ extern "C" {
  *  integer sample index, the low 32 bits a sub-sample fraction. DEMOD_FP_ONE is
  *  one whole sample. samples_per_us is precomputed once into the same format.
  * ─────────────────────────────────────────────────────────────────────────── */
-#define DEMOD_FP_SHIFT           32
-#define DEMOD_FP_ONE             (1ull << DEMOD_FP_SHIFT)
+
+
 
 /* ───────────────────────────────────────────────────────────────────────────
  *  Demod working limits.
@@ -84,12 +86,13 @@ extern "C" {
  *  Magnitude look-up table.
  *
  *  The RTL2832U delivers offset-binary unsigned 8-bit I and Q (mid-scale
- *  ~127.4 == 0). Magnitude = sqrt(I'² + Q'²) where I' = I-127.4. Computing that
+ *  127.5 == 0). Magnitude = sqrt(I'² + Q'²) where I' = I-127.5. Computing that
  *  per sample at 2.4 Msps would be murder, so we precompute every (I,Q) → mag
- *  into a 256×256 = 64 KiB table of uint16. The result is scaled so a full-
+ *  into a folded 128×128 = 32 KiB table of uint16. The result is scaled so a full-
  *  scale tone maps near 65535, preserving headroom for the correlation sums.
  * ─────────────────────────────────────────────────────────────────────────── */
-#define DEMOD_MAG_LUT_SIZE       (256 * 256)
+#define DEMOD_MAG_LUT_SIZE       (128 * 128)
+#define DEMOD_MAX_IQ_PAIRS       16384u
 
 /* ───────────────────────────────────────────────────────────────────────────
  *  The module-private singleton. One demodulator per firmware image; the public
@@ -107,10 +110,10 @@ typedef struct {
     /* ---- precomputed DSP geometry (set in init) ---- */
     uint64_t fp_samples_per_us;     /**< samples/µs in 32.32 fixed-point.        */
 
-    /* ---- magnitude LUT (heap, 64 KiB) ---- */
-    uint16_t *mag_lut;              /**< [256*256] (I<<8 | Q) → magnitude.        */
+    /* ---- magnitude LUT (heap, 32 KiB) ---- */
+    uint16_t *mag_lut;              /**< [128*128] folded I/Q → magnitude.        */
 
-    /* ---- per-block magnitude scratch (heap, grows to fit) ---- */
+    /* ---- per-block magnitude scratch (fixed at init) ---- */
     uint16_t *mag;                  /**< Magnitude buffer for the current block.  */
     uint32_t  mag_cap;             /**< Capacity of @c mag in samples.           */
 

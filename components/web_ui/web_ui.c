@@ -204,10 +204,11 @@ esp_err_t web_ui_status_get(httpd_req_t *req)
     remote_wireguard_status_t vpn = {0};
     remote_wireguard_get_status(&vpn);
     diag_record(station.connected, station.disconnects, &vpn, &beast, receiver.streaming);
-    char out[2200];
+    char out[2600];
     int n = snprintf(out, sizeof(out),
        "{\"uptime_s\":%llu,\"aircraft\":%u,\"sample_sps\":%lu,"
        "\"uptime_ms\":%llu,\"accepted_messages\":%s,\"peak_range_nm\":%s,"
+       "\"mode_s_only\":%u,\"extended_squitter_aircraft\":%u,\"unknown_icao\":%llu,"
        "\"usb_present\":%s,\"streaming\":%s,"
        "\"configured_freq_hz\":%lu,\"pll_lo_hz\":%lu,\"pll_locked\":%s,"
        "\"mlat_timestamps_enabled\":%s,\"mlat_supported\":%s,\"mlat_configured\":%s,\"beast_configured\":%s,"
@@ -215,6 +216,12 @@ esp_err_t web_ui_status_get(httpd_req_t *req)
        "\"usb_stalls\":%lu,\"usb_resets\":%lu,"
        "\"usb_bytes\":%llu,\"usb_urbs\":%llu,"
        "\"preambles\":%llu,\"frames\":%llu,"
+       "\"candidates_incomplete\":%llu,"
+       "\"candidates_unsupported_df\":%llu,"
+       "\"candidates_crc_failed\":%llu,"
+       "\"frames_validated\":%llu,"
+       "\"adsb_validated\":%llu,"
+       "\"frame_queue_drops\":%llu,"
        "\"temperature_c\":%s,\"access_point\":%s,\"station_connected\":%s,"
        "\"station_connecting\":%s,\"station_ip\":\"%s\",\"station_rssi\":%d,"
        "\"wifi_attempts\":%lu,\"wifi_disconnects\":%lu,\"wifi_last_reason\":%lu,"
@@ -231,6 +238,8 @@ esp_err_t web_ui_status_get(httpd_req_t *req)
        (unsigned long)usb.measured_sps,
        (unsigned long long)(esp_timer_get_time() / 1000),
        messages_json, range_json,
+       (unsigned)traffic.mode_s_only_count,(unsigned)traffic.extended_squitter_count,
+       (unsigned long long)demod.candidates_unknown_icao,
        present ? "true" : "false",
        receiver.streaming ? "true" : "false",
        (unsigned long)receiver.configured_freq_hz,
@@ -247,6 +256,12 @@ esp_err_t web_ui_status_get(httpd_req_t *req)
        (unsigned long long)usb.urb_completions,
        (unsigned long long)demod.preambles_detected,
        (unsigned long long)demod.frames_emitted,
+       (unsigned long long)demod.candidates_incomplete,
+       (unsigned long long)demod.candidates_unsupported_df,
+       (unsigned long long)demod.candidates_crc_failed,
+       (unsigned long long)demod.frames_validated,
+       (unsigned long long)(demod.validated_df[17] + demod.validated_df[18]),
+       (unsigned long long)demod.queue_overflows,
        temp_json,
        wifi_link_is_up() ? "true" : "false",
        station.connected ? "true" : "false",
@@ -283,6 +298,9 @@ typedef struct {
     bool has_callsign;
     char callsign[ADSB_CALLSIGN_LEN];
     bool position_valid;
+    bool has_extended_squitter;
+    bool has_squawk;
+    uint16_t squawk;
     double lat_deg, lon_deg;
     bool has_altitude, altitude_is_geometric;
     int32_t altitude_ft;
@@ -311,6 +329,9 @@ static bool collect_aircraft(const traffic_target_t *target, void *ctx)
     memcpy(item->callsign,target->callsign,sizeof(item->callsign));
     item->callsign[sizeof(item->callsign)-1]='\0';
     item->position_valid=target->position_valid;
+    item->has_extended_squitter=target->has_extended_squitter;
+    item->has_squawk=target->has_squawk;
+    item->squawk=target->squawk;
     item->lat_deg=target->lat_deg;
     item->lon_deg=target->lon_deg;
     item->has_altitude=target->has_altitude;
@@ -364,6 +385,8 @@ static esp_err_t aircraft_get(httpd_req_t *req)
             }
         }
         cJSON_AddStringToObject(entry,"callsign",ident);
+        cJSON_AddBoolToObject(entry,"extended_squitter",item->has_extended_squitter);
+        if(item->has_squawk){char sq[5];snprintf(sq,sizeof(sq),"%04X",(unsigned)item->squawk);cJSON_AddStringToObject(entry,"squawk",sq);}
         if(item->position_valid) {
             cJSON_AddNumberToObject(entry,"latitude",item->lat_deg);
             cJSON_AddNumberToObject(entry,"longitude",item->lon_deg);

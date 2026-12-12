@@ -39,7 +39,7 @@ extern "C" {
 #define ADSBIN_PRIO_USB      (configMAX_PRIORITIES - 2)  /**< usb_rtlsdr RX (Core0). */
 #define ADSBIN_PRIO_DEMOD    (configMAX_PRIORITIES - 3)  /**< demod1090 DSP (Core0). */
 #define ADSBIN_PRIO_DECODE   5                           /**< modes_decode (Core1).  */
-#define ADSBIN_PRIO_TRAFFIC  4                           /**< traffic table (Core1). */
+#define ADSBIN_PRIO_TRAFFIC  6                           /**< traffic table (Core1). */
 #define ADSBIN_PRIO_STATUS   2                           /**< LEDs / temp   (Core1). */
 
 /* ───────────────────────────────────────────────────────────────────────────
