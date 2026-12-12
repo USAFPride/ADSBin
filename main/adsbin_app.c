@@ -107,6 +107,8 @@ static void rf_diag_task(void *arg)
                  "SPS=%lu CAL_SPS=%lu USB_blocks/10s=%llu USB_bytes/10s=%llu "
                  "USB_drops/10s=%llu DSP_blocks/10s=%llu DSP_drops/10s=%llu "
                  "DSP_samples/10s=%llu PRE/10s=%llu FRM/10s=%llu "
+                 "INCOMPLETE/10s=%llu UNSUPPORTED/10s=%llu "
+                 "CRCFAIL/10s=%llu VALID/10s=%llu QDROP/10s=%llu "
                  "IQ_I=[%u,%u] IQ_Q=[%u,%u] IQ_pairs=%lu",
                  (unsigned long)u.measured_sps,
                  (unsigned long)u.mlat_cal_rate_sps,
@@ -118,6 +120,11 @@ static void rf_diag_task(void *arg)
                  (unsigned long long)(d.samples_processed - prev_demod.samples_processed),
                  (unsigned long long)(d.preambles_detected - prev_demod.preambles_detected),
                  (unsigned long long)(d.frames_emitted - prev_demod.frames_emitted),
+                 (unsigned long long)(d.candidates_incomplete - prev_demod.candidates_incomplete),
+                 (unsigned long long)(d.candidates_unsupported_df - prev_demod.candidates_unsupported_df),
+                 (unsigned long long)(d.candidates_crc_failed - prev_demod.candidates_crc_failed),
+                 (unsigned long long)(d.frames_validated - prev_demod.frames_validated),
+                 (unsigned long long)(d.queue_overflows - prev_demod.queue_overflows),
                  (unsigned)u.iq_min_i, (unsigned)u.iq_max_i,
                  (unsigned)u.iq_min_q, (unsigned)u.iq_max_q,
                  (unsigned long)u.iq_sample_pairs);
@@ -226,24 +233,36 @@ static void decode_task(void *arg)
             continue;
         }
 
+        /*
+         * Every frame from this queue has passed demodulator
+         * validation. Forward independently of local decoding.
+         */
+#if defined(CONFIG_ADSBIN_REMOTE_ENABLE) || defined(CONFIG_ADSBIN_WEB_HTTP_CONFIG)
+        remote_beast_offer(&frame);
+#endif
+
+        /* Surveillance frames are forwarded to Beast above.
+         * The local aircraft decoder handles extended squitters.
+         */
+        if (frame.df != 17u && frame.df != 18u) {
+            continue;
+        }
+
         // Snapshot receiver_ref fresh for this frame so local CPR follows live config.
         const receiver_ref_t *ref = receiver_ref_snapshot(&own);
 
-        // Full decode: CRC + DF gate, parse, and CPR resolution against the
+        // Local decode: DF/length gates, parse, and CPR resolution against the
         // decoder's internal pairing cache. frame.rx_time_us was carried all the
         // way from the originating IQ block, so aging/pairing share one clock.
-        modes_result_t r = modes_decode_frame(frame.data, frame.len_bytes,
+        modes_result_t r = modes_decode_prevalidated_frame(frame.data, frame.len_bytes,
                                               frame.rx_time_us, ref, &msg);
         if (r != MODES_OK) {
-            // Most frames are CRC fails / unsupported DFs / incomplete CPR pairs;
-            // that is normal noise, so trace it rather than logging at INFO.
+            // A valid transport frame may have an unsupported local payload.
+            // Beast forwarding is independent of this outcome.
             ESP_LOGV(TAG, "decode drop: %s", modes_result_str(r));
             continue;
         }
 
-#if defined(CONFIG_ADSBIN_REMOTE_ENABLE) || defined(CONFIG_ADSBIN_WEB_HTTP_CONFIG)
-        remote_beast_offer(&frame);
-#endif
         // (a) Hand the decoded observation to the traffic task. Bounded wait so a
         //     wedged traffic task can never back-pressure the decode loop into
         //     starving demod1090's output queue — drop-with-trace instead.
@@ -398,9 +417,9 @@ static bool status_handle_line(const char *line)
      * These let an operator (or us, debugging in the field) see exactly WHERE the
      * 1090 pipeline goes quiet: RF → preamble → frame → CRC → position. Read down
      * the ladder until a token reads 0 and that is where the break is:
-     *   PRE  > 0  the antenna actually hears Mode-S sync bursts (RF + tune OK)
-     *   FRM  > 0  the slicer emitted candidate frames
-     *   COK  > 0  frames passed the Mode-S CRC-24 (real, well-tuned signal)
+     *   PRE  > 0  the detector found potential Mode-S preambles
+     *   FRM  > 0  the demodulator queued validated frames
+     *   COK  > 0  queued frames accepted by the decoder parity gate
      *   POS  > 0  positions were resolved (full decode working)
      * A healthy box at an airport shows all of them climbing; PRE=0 means the RF
      * front-end (tune / IF / antenna) is still wrong even though USB streams. */

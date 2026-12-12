@@ -20,6 +20,8 @@
  */
 #pragma once
 
+#include "demod1090_core.h"
+
 #include <stdint.h>
 #include <stdbool.h>
 #include "freertos/FreeRTOS.h"
@@ -42,15 +44,15 @@ extern "C" {
  *  whose leading edges land at 0.0, 1.0, 3.5 and 4.5 µs. Each data bit is a
  *  1 µs PPM symbol: energy in the first half == 1, energy in the second == 0.
  * ─────────────────────────────────────────────────────────────────────────── */
-#define DEMOD_PREAMBLE_US        8.0    /**< Full preamble window length.        */
-#define DEMOD_BIT_US             1.0    /**< One PPM data-bit symbol period.     */
-#define DEMOD_HALFBIT_US         0.5    /**< Half-bit (the PPM decision window).  */
+
+
+
 
 /* The four preamble pulse leading edges, in microseconds from window start.    */
-#define DEMOD_PULSE0_US          0.0
-#define DEMOD_PULSE1_US          1.0
-#define DEMOD_PULSE2_US          3.5
-#define DEMOD_PULSE3_US          4.5
+
+
+
+
 
 /* ───────────────────────────────────────────────────────────────────────────
  *  Fixed-point sample-phase math.
@@ -60,8 +62,8 @@ extern "C" {
  *  integer sample index, the low 32 bits a sub-sample fraction. DEMOD_FP_ONE is
  *  one whole sample. samples_per_us is precomputed once into the same format.
  * ─────────────────────────────────────────────────────────────────────────── */
-#define DEMOD_FP_SHIFT           32
-#define DEMOD_FP_ONE             (1ull << DEMOD_FP_SHIFT)
+
+
 
 /* ───────────────────────────────────────────────────────────────────────────
  *  Demod working limits.

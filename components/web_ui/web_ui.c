@@ -204,7 +204,7 @@ esp_err_t web_ui_status_get(httpd_req_t *req)
     remote_wireguard_status_t vpn = {0};
     remote_wireguard_get_status(&vpn);
     diag_record(station.connected, station.disconnects, &vpn, &beast, receiver.streaming);
-    char out[2200];
+    char out[2600];
     int n = snprintf(out, sizeof(out),
        "{\"uptime_s\":%llu,\"aircraft\":%u,\"sample_sps\":%lu,"
        "\"uptime_ms\":%llu,\"accepted_messages\":%s,\"peak_range_nm\":%s,"
@@ -215,6 +215,11 @@ esp_err_t web_ui_status_get(httpd_req_t *req)
        "\"usb_stalls\":%lu,\"usb_resets\":%lu,"
        "\"usb_bytes\":%llu,\"usb_urbs\":%llu,"
        "\"preambles\":%llu,\"frames\":%llu,"
+       "\"candidates_incomplete\":%llu,"
+       "\"candidates_unsupported_df\":%llu,"
+       "\"candidates_crc_failed\":%llu,"
+       "\"frames_validated\":%llu,"
+       "\"frame_queue_drops\":%llu,"
        "\"temperature_c\":%s,\"access_point\":%s,\"station_connected\":%s,"
        "\"station_connecting\":%s,\"station_ip\":\"%s\",\"station_rssi\":%d,"
        "\"wifi_attempts\":%lu,\"wifi_disconnects\":%lu,\"wifi_last_reason\":%lu,"
@@ -247,6 +252,11 @@ esp_err_t web_ui_status_get(httpd_req_t *req)
        (unsigned long long)usb.urb_completions,
        (unsigned long long)demod.preambles_detected,
        (unsigned long long)demod.frames_emitted,
+       (unsigned long long)demod.candidates_incomplete,
+       (unsigned long long)demod.candidates_unsupported_df,
+       (unsigned long long)demod.candidates_crc_failed,
+       (unsigned long long)demod.frames_validated,
+       (unsigned long long)demod.queue_overflows,
        temp_json,
        wifi_link_is_up() ? "true" : "false",
        station.connected ? "true" : "false",

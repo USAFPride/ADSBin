@@ -66,6 +66,40 @@ footer{margin-top:25px;color:#7588a4;font-size:12px}[hidden]{display:none!import
 </div>
 <div class="service-row uptime-row"><span>Uptime</span><span id="uptime">—</span></div>
 </div>
+<details id="rfValidationPanel" class="panel aircraft-panel">
+<summary class="aircraft-heading">
+<span class="aircraft-heading-label">RF / Mode S Validation</span>
+<svg class="aircraft-chevron" viewBox="0 0 24 24"
+width="20" height="20" fill="none" stroke="currentColor"
+stroke-width="2" stroke-linecap="round"
+stroke-linejoin="round" aria-hidden="true">
+<path d="m6 9 6 6 6-6"/>
+</svg>
+</summary>
+<div class="aircraft-panel-body">
+<div class="operational-grid">
+<div>
+<div class="metric-label">Validated frames/sec</div>
+<div class="metric-value" id="rfValidatedRate">&#8212;</div>
+</div>
+<div>
+<div class="metric-label">Validation yield</div>
+<div class="metric-value" id="rfValidationYield">&#8212;</div>
+</div>
+</div>
+<div class="service-row"><span>Detected preambles</span><span id="rfPreambles">&#8212;</span></div>
+<div class="service-row"><span>Validated frames</span><span id="rfValidated">&#8212;</span></div>
+<div class="service-row"><span>Unsupported DF candidates</span><span id="rfUnsupported">&#8212;</span></div>
+<div class="service-row"><span>CRC failures</span><span id="rfCrcFailed">&#8212;</span></div>
+<div class="service-row"><span>Incomplete candidates</span><span id="rfIncomplete">&#8212;</span></div>
+<div class="service-row"><span>Frames queued</span><span id="rfQueued">&#8212;</span></div>
+<div class="service-row"><span>Frame queue drops</span><span id="rfQueueDrops">&#8212;</span></div>
+<p class="small">Cumulative counters since receiver initialization.
+Unsupported candidates may include genuine Mode S formats
+that are not yet enabled. Validation yield is not RF reception
+efficiency.</p>
+</div>
+</details>
 <details id="trackedAircraftPanel" class="panel aircraft-panel" open>
 <summary class="aircraft-heading"><span class="aircraft-heading-label">Tracked aircraft <strong id="trackedAircraftCount" class="aircraft-count">—</strong></span><svg class="aircraft-chevron" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
 <div class="aircraft-panel-body">
@@ -858,6 +892,67 @@ $('mlatToggle').addEventListener('click',async()=>{
  }
 });
 let previousMessageSample=null;
+
+let previousRfSample=null;
+
+const rfFields={
+ rfPreambles:'preambles',
+ rfValidated:'frames_validated',
+ rfUnsupported:'candidates_unsupported_df',
+ rfCrcFailed:'candidates_crc_failed',
+ rfIncomplete:'candidates_incomplete',
+ rfQueued:'frames',
+ rfQueueDrops:'frame_queue_drops'
+};
+
+function rfCounterValid(value){
+ return Number.isSafeInteger(value)&&value>=0;
+}
+
+function resetRfValidation(){
+ previousRfSample=null;
+ for(const id of Object.keys(rfFields)){
+  $(id).textContent='\u2014';
+ }
+ $('rfValidatedRate').textContent='\u2014';
+ $('rfValidationYield').textContent='\u2014';
+}
+
+function renderRfValidation(d){
+
+ for(const [id,key] of Object.entries(rfFields)){
+  $(id).textContent=rfCounterValid(d[key])
+   ?fmt(d[key]):'\u2014';
+ }
+
+ const validCount=rfCounterValid(d.frames_validated);
+ const validPreambles=rfCounterValid(d.preambles);
+
+ $('rfValidationYield').textContent=
+  validCount&&validPreambles&&d.preambles>0&&
+  d.frames_validated<=d.preambles
+  ?(100*d.frames_validated/d.preambles).toFixed(2)+'%'
+  :'\u2014';
+
+ const validSample=validCount&&
+  Number.isFinite(d.uptime_ms)&&d.uptime_ms>=0;
+
+ const prior=previousRfSample;
+
+ $('rfValidatedRate').textContent=
+  validSample&&prior&&d.uptime_ms>prior.ms&&
+  d.frames_validated>=prior.count
+  ?Math.round(
+    (d.frames_validated-prior.count)*1000/
+    (d.uptime_ms-prior.ms)
+   ).toLocaleString()
+  :'\u2014';
+
+ previousRfSample=validSample
+  ?{ms:d.uptime_ms,count:d.frames_validated}
+  :null;
+}
+
 function serviceStatus(id,tone,label){
  const el=$(id);
  el.className='service '+tone;
@@ -865,6 +960,7 @@ function serviceStatus(id,tone,label){
  el.querySelector('.service-text').textContent=label;
 }
 function dashboardUnavailable(){
+ resetRfValidation();
  if(!$('map').hidden){clearAircraftMapSnapshot();$('mapStatus').textContent='Receiver status unavailable.';}
  previousMessageSample=null;
  wgSupported=false;$('wgEnable').disabled=true;$('wgRuntimeStatus').textContent='Status unavailable';
@@ -912,6 +1008,7 @@ async function refresh(){
   $('messageRate').textContent=validSample&&prior&&d.uptime_ms>prior.ms&&d.accepted_messages>=prior.count?
     Math.round((d.accepted_messages-prior.count)*1000/(d.uptime_ms-prior.ms)):'—';
   previousMessageSample=validSample?{ms:d.uptime_ms,count:d.accepted_messages}:null;
+  renderRfValidation(d);
   $('maxRange').textContent=Number.isFinite(d.peak_range_nm)?d.peak_range_nm.toFixed(0)+' NM':'—';
   serviceStatus('receiverHealth',!d.usb_present?'bad':!d.streaming?'bad':d.pll_locked===false?'bad':d.pll_locked!==true?'warn':'good',
     !d.usb_present?'Not detected':!d.streaming?'Stopped':d.pll_locked===false?'PLL not locked':d.pll_locked!==true?'Streaming · lock unknown':'Streaming');

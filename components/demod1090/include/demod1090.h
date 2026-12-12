@@ -46,6 +46,10 @@ typedef struct {
 typedef struct {
     uint64_t samples_processed;
     uint64_t preambles_detected;
+    uint64_t candidates_incomplete;
+    uint64_t candidates_unsupported_df;
+    uint64_t candidates_crc_failed;
+    uint64_t frames_validated;
     uint64_t frames_emitted;
     uint64_t frames_56bit;
     uint64_t frames_112bit;

@@ -65,6 +65,10 @@
 
 #include "demod1090.h"
 #include "demod1090_internal.h"
+#include "demod1090_core.h"
+#include "modes_crc.h"
+#include "modes_validation.h"
+#include "demod_stream.h"
 #include "adsbin_types.h"
 #include "adsbin_err.h"
 
@@ -182,16 +186,19 @@ static uint32_t block_to_magnitude(const uint8_t *iq, uint32_t n_bytes)
     }
 
     /* Grow the scratch buffer if this block is larger than any we have seen.   */
-    if (n_samples > s_ctx.mag_cap) {
+    const uint32_t required =
+        n_samples + DEMOD_STREAM_TAIL;
+
+    if (required > s_ctx.mag_cap) {
         uint16_t *grown = (uint16_t *)heap_caps_realloc(
-            s_ctx.mag, n_samples * sizeof(uint16_t),
+            s_ctx.mag, required * sizeof(uint16_t),
             MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         if (!grown) {
             ESP_LOGE(TAG, "mag scratch realloc failed (%u samples)", (unsigned)n_samples);
             return 0;
         }
         s_ctx.mag     = grown;
-        s_ctx.mag_cap = n_samples;
+        s_ctx.mag_cap = required;
     }
 
     /* The hot transform: two byte loads + one LUT load per output sample. The  */
@@ -228,79 +235,10 @@ static uint32_t block_to_magnitude(const uint8_t *iq, uint32_t n_bytes)
 static bool detect_preamble(const uint16_t *m, uint32_t n, uint32_t start,
                             uint8_t *out_score, uint16_t *out_level)
 {
-    const uint64_t sp_us = s_ctx.fp_samples_per_us;   /* samples/µs, fixed pt   */
-
-    /* No RF criteria change: at exactly 2 MS/s these are the precise rounded
-     * indices produced by the legacy 32.32 calculations. Evaluate the rate once
-     * per candidate; the common path has nine plain indexed loads instead of
-     * nine floating-point multiplications and 64-bit conversions.
-     *
-     * Pulses: 0.25, 1.25, 3.75, 4.75 us -> indices 1,3,8,10.
-     * Valleys: 2,3,5.5,6.5,7.5 us -> indices 4,6,11,13,15. */
-    uint32_t window;
-    uint32_t p0, p1, p2, p3, v0, v1, v2, v3, v4;
-    if (s_ctx.sample_rate_hz == 2000000u) {
-        window = 18u;
-        if (start + window >= n) return false;
-        const uint16_t *s = m + start;
-        p0 = s[1]; p1 = s[3]; p2 = s[8]; p3 = s[10];
-        v0 = s[4]; v1 = s[6]; v2 = s[11]; v3 = s[13]; v4 = s[15];
-    } else {
-        /* Preserve the established fractional-rate implementation unchanged. */
-        window = (uint32_t)((DEMOD_PREAMBLE_US * (double)sp_us) /
-                            (double)DEMOD_FP_ONE) + 2;
-        if (start + window >= n) return false;
-        #define MAG_AT_US(us) \
-            (m[start + (uint32_t)(((uint64_t)((us) * (double)sp_us) + (DEMOD_FP_ONE/2)) >> DEMOD_FP_SHIFT)])
-        p0 = MAG_AT_US(DEMOD_PULSE0_US + 0.25);
-        p1 = MAG_AT_US(DEMOD_PULSE1_US + 0.25);
-        p2 = MAG_AT_US(DEMOD_PULSE2_US + 0.25);
-        p3 = MAG_AT_US(DEMOD_PULSE3_US + 0.25);
-        v0 = MAG_AT_US(2.0);
-        v1 = MAG_AT_US(3.0);
-        v2 = MAG_AT_US(5.5);
-        v3 = MAG_AT_US(6.5);
-        v4 = MAG_AT_US(7.5);
-        #undef MAG_AT_US
-    }
-
-    /* Sum of the four pulse magnitudes and the five valley magnitudes.         */
-    const uint32_t pulse_sum  = p0 + p1 + p2 + p3;
-    const uint32_t valley_sum = v0 + v1 + v2 + v3 + v4;
-
-    /* Mean pulse vs mean valley. A real preamble's pulses tower over the gaps. */
-    const uint32_t pulse_mean  = pulse_sum / 4u;
-    const uint32_t valley_mean = valley_sum / 5u;
-
-    /* Reject if any single pulse is weaker than the strongest valley — that is */
-    /* the cheap dump1090-style edge check that kills most false starts.        */
-    const uint32_t max_valley = (v0 > v1 ? v0 : v1);
-    const uint32_t mv2 = (v2 > v3 ? v2 : v3);
-    const uint32_t max_v = (max_valley > mv2 ? max_valley : mv2);
-    const uint32_t max_v2 = (max_v > v4 ? max_v : v4);
-
-    if (p0 <= max_v2 || p1 <= max_v2 || p2 <= max_v2 || p3 <= max_v2) {
-        return false;
-    }
-
-    /* Need real separation between pulse and valley energy. If the valleys are */
-    /* nearly as hot as the pulses this is not a clean PPM preamble.            */
-    if (pulse_mean <= valley_mean) {
-        return false;
-    }
-
-    /* Score = how cleanly the pulses dominate, mapped to 0..255. We use the    */
-    /* ratio (pulse-valley)/pulse so a perfect preamble (zero valleys) → 255.   */
-    uint32_t margin = pulse_mean - valley_mean;
-    uint32_t score32 = (margin * 255u) / (pulse_mean ? pulse_mean : 1u);
-    if (score32 > 255u) score32 = 255u;
-
-    *out_score = (uint8_t)score32;
-
-    /* Proxy RSSI: the mean pulse height, capped to 16 bits.                    */
-    *out_level = (uint16_t)(pulse_mean > 65535u ? 65535u : pulse_mean);
-
-    return true;
+    return demod1090_core_detect_preamble(
+        s_ctx.sample_rate_hz,
+        s_ctx.fp_samples_per_us,
+        m, n, start, out_score, out_level);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -318,64 +256,10 @@ static bool detect_preamble(const uint16_t *m, uint32_t n, uint32_t start,
 static int slice_bits(const uint16_t *m, uint32_t n, uint32_t start,
                       int want_bits, uint8_t *out_data)
 {
-    const uint64_t sp_us   = s_ctx.fp_samples_per_us;          /* samples/µs fp */
-    const uint64_t bit_fp  = (uint64_t)(DEMOD_BIT_US     * (double)sp_us); /* 1 bit  */
-    const uint64_t half_fp = (uint64_t)(DEMOD_HALFBIT_US * (double)sp_us); /* ½ bit  */
-
-    /* Data starts 8 µs after the preamble start. Carry it as a fixed-point     */
-    /* absolute sample position relative to the buffer origin.                  */
-    uint64_t pos = ((uint64_t)start << DEMOD_FP_SHIFT) +
-                   (uint64_t)(DEMOD_PREAMBLE_US * (double)sp_us);
-
-    /* Clear the destination so unused long-frame bytes are deterministic when  */
-    /* the caller only keeps the short-frame prefix.                            */
-    memset(out_data, 0, MODES_LONG_BYTES);
-
-    int bits_done = 0;
-    if (s_ctx.sample_rate_hz == 2000000u) {
-        /* Exact 2 MS/s equivalence to the legacy 32.32 bit-slicer:
-         * preamble is 16 samples, first/second half-centres round to
-         * start+17+2*b and start+18+2*b. No RF criteria changed. */
-        uint32_t first = start + 17u;
-        for (int b = 0; b < want_bits; ++b, first += 2u) {
-            if (first + 1u >= n) break;
-            if (m[first] > m[first + 1u]) {
-                out_data[b >> 3] |= (uint8_t)(1u << (7 - (b & 7)));
-            }
-            ++bits_done;
-        }
-        return bits_done;
-    }
-    for (int b = 0; b < want_bits; ++b) {
-
-        /* Integer sample index of this bit's first and second half centres.    */
-        /* Sampling a quarter-bit into each half lands squarely on the plateau.  */
-        /* Round-to-nearest (add ½ a sample before the shift) is essential here: */
-        /* at 2.4 samples/bit the centres land on fractional sample positions,   */
-        /* and a plain truncation would bias us a full sample earlier — onto the */
-        /* previous symbol's tail — and corrupt every bit.                       */
-        const uint64_t first_fp  = pos + (half_fp >> 1) + (DEMOD_FP_ONE >> 1);  /* ¼ bit */
-        const uint64_t second_fp = pos + half_fp + (half_fp >> 1) + (DEMOD_FP_ONE >> 1); /* ¾ bit */
-        const uint32_t i_first   = (uint32_t)(first_fp  >> DEMOD_FP_SHIFT);
-        const uint32_t i_second  = (uint32_t)(second_fp >> DEMOD_FP_SHIFT);
-
-        /* Bounds check — if the long frame runs off the end of this block we   */
-        /* stop here and let the caller treat what we have as a short frame.    */
-        if (i_second >= n) {
-            break;
-        }
-
-        /* PPM decision: first-half-louder ⇒ 1. Ties resolve to 0, matching the */
-        /* dump1090 convention (rare, and a tie is almost certainly noise).     */
-        if (m[i_first] > m[i_second]) {
-            out_data[b >> 3] |= (uint8_t)(1u << (7 - (b & 7)));
-        }
-
-        /* Advance one whole bit period and count it.                          */
-        pos += bit_fp;
-        ++bits_done;
-    }
-    return bits_done;
+    return demod1090_core_slice_bits(
+        s_ctx.sample_rate_hz,
+        s_ctx.fp_samples_per_us,
+        m, n, start, want_bits, out_data);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -421,18 +305,18 @@ static void emit_frame(const uint8_t *data, int len_bytes, uint8_t score,
  *  @param block_t_us   capture time of the block's first sample
  *  @param rate_hz      sample rate (to map a sample offset back to a timestamp)
  * ═══════════════════════════════════════════════════════════════════════════ */
-static void process_magnitude(const uint16_t *m, uint32_t n,
+static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
                               int64_t block_t_us, uint32_t rate_hz,
                               uint64_t first_pair, bool sample_clock_valid,
-                              uint64_t cal_first_ticks, uint32_t cal_rate_sps)
+                              uint64_t cal_first_ticks, uint32_t cal_rate_sps,
+                              bool continuous)
 {
     /* Magnitude samples spanned by a full preamble+long frame, by just the     */
     /* preamble, and by a short (56-bit) frame. Precomputed once and reused for  */
     /* both the per-hit skip distance and the scan-window limit below.           */
     const uint32_t full_span =
         (uint32_t)(DEMOD_FULL_FRAME_US * (double)rate_hz / 1e6) + 4;
-    const uint32_t preamble_span =
-        (uint32_t)(DEMOD_PREAMBLE_US * (double)rate_hz / 1e6);
+
     const uint32_t short_span =
         (uint32_t)((DEMOD_PREAMBLE_US + (double)MODES_SHORT_BITS * DEMOD_BIT_US)
                    * (double)rate_hz / 1e6) + 4;
@@ -443,13 +327,19 @@ static void process_magnitude(const uint16_t *m, uint32_t n,
     /* then classify as short or skip. Limiting the window to the long span      */
     /* instead would silently drop every short frame in the last ~110 µs of      */
     /* every block — a real recall loss on continuous air.                       */
-    if (n <= short_span) {
-        /* Block too small to contain even one short frame; nothing to do.      */
-        return;
-    }
+    const bool carry_enabled =
+        continuous && rate_hz == 2000000u;
+
+    if (carry_enabled ? n < 240u : n <= short_span)
+        return 0;
 
     /* Local counters batched so we touch the mutex once per block, not per hit.*/
+    static modes_icao_cache_t icao_cache;
     uint64_t local_preambles = 0;
+    uint64_t local_incomplete = 0;
+    uint64_t local_unsupported = 0;
+    uint64_t local_crc_failed = 0;
+    uint64_t local_validated = 0;
 
     /* Per-bit sample stride in microseconds, used to timestamp each frame at   */
     /* its true preamble position rather than the block start.                  */
@@ -457,36 +347,9 @@ static void process_magnitude(const uint16_t *m, uint32_t n,
 
     /* Scan window: leave room for at least a short frame after every candidate. */
     /* (Longer candidates that overrun the tail are truncated by slice_bits.)    */
-    const uint32_t scan_end = n - short_span;
-
-    /* ── COARSE PRE-GATE (performance) ───────────────────────────────────────
-     * detect_preamble() is invoked at EVERY sample index, and each call does ~9
-     * fixed-point index computes + 9 magnitude loads + several compares. On quiet
-     * air the overwhelming majority of positions are noise and can be rejected by
-     * a SINGLE cheap comparison before paying for the full correlation.
-     *
-     * The gate must be STRICTLY WEAKER than detect_preamble's own checks so it can
-     * never reject a position the real detector would accept (zero recall loss).
-     *
-     * detect_preamble requires every pulse (including the first, p0) to exceed the
-     * strongest valley, and the valleys are >= 0 — so a real preamble's first
-     * pulse magnitude is well above the block's noise floor. p0 is sampled a
-     * quarter-bit into PULSE0 (t=0), which at our ~2.4 samples/µs lands within one
-     * sample of `start`. To stay provably permissive regardless of the exact
-     * rounding, the gate inspects the SMALL NEIGHBOURHOOD around the start sample
-     * (start..start+2) and keeps the position if ANY of those equals/exceeds the
-     * floor. That window strictly contains wherever p0 actually samples, so the
-     * gate can never discard a position detect_preamble would have accepted.
-     *
-     * The floor is a low fraction of the block's mean magnitude (mean/4): a genuine
-     * pulse towers over the mean, so the gate only ever drops obviously-quiet air.
-     */
-    uint64_t mag_sum = 0;
-    for (uint32_t k = 0; k < n; ++k) {
-        mag_sum += m[k];
-    }
-    const uint16_t mag_mean  = (uint16_t)(mag_sum / (n ? n : 1u));
-    const uint16_t gate_floor = (uint16_t)(mag_mean >> 2);   /* mean/4 */
+    const uint32_t scan_end = carry_enabled
+        ? n - 239u
+        : n - short_span;
 
     uint32_t j = 0;
     while (j < scan_end) {
@@ -494,25 +357,34 @@ static void process_magnitude(const uint16_t *m, uint32_t n,
         uint8_t  score = 0;
         uint16_t level = 0;
 
-        /* Coarse pre-gate: a real preamble's first pulse sits within start..start+2.
-         * If that whole neighbourhood is down in the noise, no preamble can begin
-         * here — skip the expensive correlation. This single (≤3-load) compare
-         * eliminates the vast majority of full detect_preamble() calls on quiet air.
-         * The window strictly covers p0's sample point, so it is provably permissive.
-         */
-        if (m[j] <= gate_floor && m[j + 1] <= gate_floor && m[j + 2] <= gate_floor) {
+        const bool aligned =
+            (rate_hz != 2000000u || m[j] > m[j+1u]) &&
+            detect_preamble(m, n, j, &score, &level) &&
+            score >= s_ctx.preamble_threshold;
+        uint16_t a = 0, b = 0, noise = 0;
+        uint8_t split_score = 0;
+        bool split = false;
+        if (!aligned && rate_hz == 2000000u) {
+            split = demod1090_split_preamble(m, n, j,
+                s_ctx.preamble_threshold, &a, &b, &noise, &split_score);
+        }
+        demod1090_phase_fit_t fit = {0};
+        uint8_t three_score = 0;
+        bool three = false;
+        if (!aligned && !split && rate_hz == 2000000u)
+            three = demod1090_three_preamble(m, n, j,
+                s_ctx.preamble_threshold, &fit, &three_score);
+        if (!aligned && !split && !three) {
             ++j;
             continue;
         }
 
-        /* Full preamble correlation. On a miss, step one sample and keep hunting.*/
-        if (!detect_preamble(m, n, j, &score, &level)) {
-            ++j;
-            continue;
-        }
-
-        /* Threshold the correlation quality against the configured minimum.    */
-        if (score < s_ctx.preamble_threshold) {
+        /* A split-pulse candidate may be the leading shoulder of
+         * a centered three-tap burst one sample later. Defer that
+         * candidate before parity validation (which can learn ICAOs).
+         * Preserve the aligned fast path and pure two-tap timing. */
+        if (!aligned && rate_hz == 2000000u &&
+            demod1090_next_center(m,n,j,s_ctx.preamble_threshold)) {
             ++j;
             continue;
         }
@@ -540,53 +412,118 @@ static void process_magnitude(const uint16_t *m, uint32_t n,
         (void)cal_rate_sps;
 #endif
 
-        /* Slice the maximum 112 bits; the DF tells us if it is really short.   */
         uint8_t data[MODES_LONG_BYTES];
-        int got = slice_bits(m, n, j, MODES_LONG_BITS, data);
-
-        /* Default skip: at minimum step past the preamble so we never re-detect */
-        /* the same sync burst, even if this candidate slices to nothing usable. */
-        uint32_t advance = preamble_span;
-
-        /* Decide short vs long from the downlink format (data[0] >> 3). DF 0,  */
-        /* 4, 5, 11 are 56-bit; everything else (16,17,18,19,20,21,24) is 112.  */
-        /* This mirrors the Mode-S spec and lets the decoder skip re-checking.  */
-        if (got >= MODES_SHORT_BITS) {
-            const uint8_t df = (uint8_t)(data[0] >> 3);
-
-            /* Is this a 56-bit downlink format?                                */
-            bool is_short_df = (df == 0 || df == 4 || df == 5 || df == 11);
-
-            if (is_short_df) {
-                /* A genuine short frame: bytes [0..6] are the whole thing.     */
-                emit_frame(data, MODES_SHORT_BYTES, score, level, rx_us,
-                           beast_ticks, clock_valid);
-                advance = short_span;
-            } else if (got >= MODES_LONG_BITS) {
-                /* A long-format frame and we sliced all 112 bits — emit it.    */
-                emit_frame(data, MODES_LONG_BYTES, score, level, rx_us,
-                           beast_ticks, clock_valid);
-                advance = full_span;
-            } else {
-                /* A long-format candidate truncated by the block tail. Its     */
-                /* first 7 bytes are NOT a valid short frame, so we DROP it      */
-                /* rather than emit garbage; it will not be re-acquired from this*/
-                /* block. We still step past the preamble we consumed.          */
-                advance = short_span;
+        int got = 0;
+        unsigned frame_len = 0;
+        bool valid = false;
+        unsigned rejection = 1; /* incomplete */
+        if (aligned) {
+            got = slice_bits(m, n, j, MODES_LONG_BITS, data);
+            if (got >= 5) {
+                frame_len = modes_transport_length(data[0] >> 3);
+                rejection = frame_len == 0u ? 2u : 1u;
+                if (frame_len && got >= (int)(frame_len * 8u)) {
+                    rejection = 3;
+                    valid = modes_transport_validate(
+                        &icao_cache, data, frame_len, rx_us);
+                }
             }
         }
+        /* Alternate phase candidates initially require direct parity.
+         * Do not multiply the false-accept probability of address parity.
+         */
+        if (!valid && rate_hz == 2000000u) {
+            if (aligned)
+                split = demod1090_split_preamble(m, n, j,
+                    s_ctx.preamble_threshold, &a, &b, &noise, &split_score);
+            if (split) {
+                got = demod1090_split_slice(m, n, j, MODES_LONG_BITS,
+                                            a, b, noise, data);
+                uint8_t df = got >= 5 ? data[0] >> 3 : 255u;
+                if (got == MODES_LONG_BITS && (df == 17u || df == 18u)) {
+                    valid = modes_transport_validate(&icao_cache, data, 14u, rx_us);
+                    if (valid) frame_len = 14u;
+                }
+                if (!valid && got >= MODES_SHORT_BITS) {
+                    got = demod1090_split_slice(m, n, j, MODES_SHORT_BITS,
+                                                a, b, noise, data);
+                    if (got == MODES_SHORT_BITS && (data[0] >> 3) == 11u) {
+                        valid = modes_transport_validate(&icao_cache, data, 7u, rx_us);
+                        if (valid) frame_len = 7u;
+                    }
+                }
+                if (valid) {
+                    score = split_score;
+                    uint32_t peak = (uint32_t)noise + (a > b ? a : b);
+                    level = (uint16_t)(peak > 65535u ? 65535u : peak);
+                } else if (!aligned) {
+                    rejection = 3;
+                }
+            }
+        }
+        /* Three-tap recovery is the final, direct-parity-only path.
+         * Same start index as the aligned and split paths; no extra
+         * timestamp hypotheses or post-frame lookahead. */
+        if (!valid && rate_hz == 2000000u) {
+            if (aligned || split)
+                three = demod1090_three_preamble(m, n, j,
+                    s_ctx.preamble_threshold, &fit, &three_score);
+            if (three) {
+                got = demod1090_three_slice(m, n, j, MODES_LONG_BITS, &fit, data);
+                uint8_t df = got == MODES_LONG_BITS ? data[0] >> 3 : 255u;
+                if (df == 17u || df == 18u) {
+                    valid = modes_transport_validate(&icao_cache, data, 14u, rx_us);
+                    if (valid) frame_len = 14u;
+                }
+                if (!valid &&
+                    demod1090_three_slice(m, n, j, MODES_SHORT_BITS, &fit, data)
+                        == MODES_SHORT_BITS && (data[0] >> 3) == 11u) {
+                    valid = modes_transport_validate(&icao_cache, data, 7u, rx_us);
+                    if (valid) frame_len = 7u;
+                }
+                if (valid) {
+                    score = three_score;
+                    int32_t peak = fit.d + fit.b;
+                    level = (uint16_t)(peak > 65535 ? 65535 : peak);
+                } else if (!aligned && !split) {
+                    rejection = 3;
+                }
+            }
+        }
+        if (!valid) {
+            if (rejection == 1) ++local_incomplete;
+            else if (rejection == 2) ++local_unsupported;
+            else ++local_crc_failed;
+            ++j;
+            continue;
+        }
 
-        /* Jump past this frame's own samples so its PPM data is never mistaken  */
-        /* for the next preamble. advance is always >= one preamble.             */
-        j += advance;
+        ++local_validated;
+
+        emit_frame(data, (int)frame_len, score, level,
+                   rx_us, beast_ticks, clock_valid);
+
+        /*
+         * Advance exactly past a validated frame at 2 MS/s.
+         * Retain the conservative geometry for other sample rates.
+         */
+        j += (rate_hz == 2000000u)
+            ? (16u + frame_len * 16u)
+            : (frame_len == MODES_SHORT_BYTES
+                ? short_span : full_span);
     }
 
     /* Fold the per-block preamble tally into the shared stats once.            */
     if (local_preambles) {
         stats_lock();
         s_ctx.stats.preambles_detected += local_preambles;
+        s_ctx.stats.candidates_incomplete += local_incomplete;
+        s_ctx.stats.candidates_unsupported_df += local_unsupported;
+        s_ctx.stats.candidates_crc_failed += local_crc_failed;
+        s_ctx.stats.frames_validated += local_validated;
         stats_unlock();
     }
+    return j;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -599,6 +536,7 @@ static void process_magnitude(const uint16_t *m, uint32_t n,
 static void demod_task(void *arg)
 {
     (void)arg;
+    demod_stream_t stream_state = {0};
     s_ctx.task_alive = true;
     ESP_LOGI(TAG, "demod task up on core %d", (int)xPortGetCoreID());
 
@@ -666,9 +604,51 @@ static void demod_task(void *arg)
         uint32_t prof_c2 = esp_cpu_get_cycle_count();
 #endif
         if (n_samples) {
-            process_magnitude(s_ctx.mag, n_samples, t_cap, s_ctx.sample_rate_hz,
-                              first_pair, sample_clock_valid,
-                              cal_first_ticks, cal_rate_sps);
+#if !defined(CONFIG_ADSBIN_MLAT_CALIBRATE_THROUGHPUT)
+            if (s_ctx.sample_rate_hz == 2000000u) {
+                if (!demod_stream_contiguous(
+                        &stream_state, blk_seq,
+                        first_pair, sample_clock_valid)) {
+                    demod_stream_reset(&stream_state);
+                }
+
+                const uint32_t prefix = stream_state.count;
+                uint64_t origin_pair = first_pair;
+                int64_t origin_us = t_cap;
+
+                if (prefix) {
+                    memmove(s_ctx.mag + prefix, s_ctx.mag,
+                            n_samples * sizeof(uint16_t));
+                    memcpy(s_ctx.mag, stream_state.samples,
+                           prefix * sizeof(uint16_t));
+
+                    origin_pair -= prefix;
+                    origin_us = stream_state.first_us;
+                }
+
+                const uint32_t total = prefix + n_samples;
+
+                const uint32_t consumed = process_magnitude(
+                    s_ctx.mag, total, origin_us,
+                    s_ctx.sample_rate_hz, origin_pair,
+                    sample_clock_valid, 0, 0, true);
+
+                demod_stream_save(
+                    &stream_state, s_ctx.mag, total,
+                    consumed, blk_seq, origin_pair,
+                    origin_us, sample_clock_valid);
+            } else
+#endif
+            {
+                demod_stream_reset(&stream_state);
+                process_magnitude(
+                    s_ctx.mag, n_samples, t_cap,
+                    s_ctx.sample_rate_hz, first_pair,
+                    sample_clock_valid,
+                    cal_first_ticks, cal_rate_sps, false);
+            }
+        } else {
+            demod_stream_reset(&stream_state);
         }
 #if DEMOD1090_PROFILE
         uint32_t prof_c3 = esp_cpu_get_cycle_count();

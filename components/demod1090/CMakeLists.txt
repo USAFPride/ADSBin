@@ -12,7 +12,7 @@
 #  magnitude LUT and diagnostics. These are private — they never leak through the
 #  public header, so they stay out of the public REQUIRES line.
 idf_component_register(
-    SRCS          "demod1090.c"
+    SRCS          "demod1090.c" "demod1090_core.c"
     INCLUDE_DIRS  "include"
     REQUIRES      common esp_ringbuf freertos
     PRIV_REQUIRES esp_timer heap
