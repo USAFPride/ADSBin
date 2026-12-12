@@ -39,6 +39,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <inttypes.h>   // PRIX32 / PRIu32 for portable 32-bit log formatting
 #include <string.h>
 #include <math.h>       // NAN / isnan() for the +STATUS temperature tokens
@@ -200,6 +201,31 @@ static void rf_diag_task(void *arg)
             (double)RF_DELTA(validated_df[18])/elapsed,(double)RF_DELTA(validated_df[20])/elapsed,
             (double)RF_DELTA(validated_df[21])/elapsed);
 #undef RF_DELTA
+        static uint32_t prev_offered,prev_dropped,prev_merged,prev_errors;
+        uint32_t offered=atomic_load_explicit(&local_offered,memory_order_relaxed);
+        uint32_t dropped_local=atomic_load_explicit(&local_dropped,memory_order_relaxed);
+        uint32_t merged=atomic_load_explicit(&local_merged,memory_order_relaxed);
+        uint32_t errors=atomic_load_explicit(&local_errors,memory_order_relaxed);
+        uint32_t peak=atomic_exchange_explicit(&local_queue_peak,0u,memory_order_relaxed);
+        uint32_t ingest=atomic_exchange_explicit(&local_ingest_peak_us,0u,memory_order_relaxed);
+        uint32_t age=atomic_exchange_explicit(&local_age_peak_us,0u,memory_order_relaxed);
+        ESP_LOGI("traffic_diag","offered=%lu processed=%lu local_drops=%lu errors=%lu queue_now=%u queue_peak_sampled=%lu ingest_max_us=%lu age_max_us=%lu",
+            (unsigned long)(offered-prev_offered),(unsigned long)(merged-prev_merged),
+            (unsigned long)(dropped_local-prev_dropped),(unsigned long)(errors-prev_errors),
+            (unsigned)uxQueueMessagesWaiting(s_pipeline.msg_queue),
+            (unsigned long)peak,(unsigned long)ingest,(unsigned long)age);
+        prev_offered=offered;prev_merged=merged;prev_dropped=dropped_local;prev_errors=errors;
+#if defined(CONFIG_ADSBIN_REMOTE_ENABLE) || defined(CONFIG_ADSBIN_WEB_HTTP_CONFIG)
+        static remote_beast_stats_t prev_beast;
+        remote_beast_stats_t beast={0};
+        remote_beast_get_stats(&beast);
+        ESP_LOGI("beast_diag","connected=%u sent=%lu dropped=%lu offline=%lu queued=%lu",
+            (unsigned)beast.connected,(unsigned long)(beast.sent-prev_beast.sent),
+            (unsigned long)(beast.dropped-prev_beast.dropped),
+            (unsigned long)(beast.discarded_offline-prev_beast.discarded_offline),
+            (unsigned long)beast.queued);
+        prev_beast=beast;
+#endif
         ESP_LOGI("memory_diag",
                  "internal_free=%u internal_min=%u internal_largest=%u psram_free=%u psram_min=%u psram_largest=%u",
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),
@@ -226,6 +252,15 @@ static void rf_diag_task(void *arg)
  *  Singleton plumbing + the handles the glue tasks need. Built once in
  *  adsbin_app_init()/adsbin_app_start(); read-only thereafter from the tasks.
  * ─────────────────────────────────────────────────────────────────────────── */
+/* Fixed-size counters; independent of RF and Beast drops. */
+static _Atomic uint32_t local_offered,local_dropped,local_merged,local_errors;
+static _Atomic uint32_t local_queue_peak,local_ingest_peak_us,local_age_peak_us;
+static void local_peak(_Atomic uint32_t *peak,uint32_t value)
+{
+    uint32_t old=atomic_load_explicit(peak,memory_order_relaxed);
+    while(value>old && !atomic_compare_exchange_weak_explicit(peak,&old,value,
+        memory_order_relaxed,memory_order_relaxed)){}
+}
 static adsbin_pipeline_t s_pipeline;          /**< IQ ring + frame/msg queues.     */
 static traffic_handle_t  s_traffic;           /**< Traffic table instance.         */
 
@@ -361,8 +396,12 @@ static void decode_task(void *arg)
         // (a) Hand the decoded observation to the traffic task. Bounded wait so a
         //     wedged traffic task can never back-pressure the decode loop into
         //     starving demod1090's output queue — drop-with-trace instead.
+        atomic_fetch_add_explicit(&local_offered,1u,memory_order_relaxed);
         if (xQueueSend(s_pipeline.msg_queue, &msg, 0) != pdTRUE) {
-            ESP_LOGW(TAG, "msg_queue full; dropping ICAO %06" PRIX32, adsb_icao_get(&msg));
+            atomic_fetch_add_explicit(&local_dropped,1u,memory_order_relaxed);
+            local_peak(&local_queue_peak,ADSBIN_MSG_QUEUE_LEN);
+        } else {
+            local_peak(&local_queue_peak,(uint32_t)uxQueueMessagesWaiting(s_pipeline.msg_queue));
         }
 
         // (c) Heartbeat: flash the TRAFFIC LED on a fresh position fix only, so
@@ -402,10 +441,10 @@ static void traffic_task(void *arg)
             // is informational here (new/updated/filtered); the table handles all
             // of merge, cull and eviction internally.
             traffic_ingest_result_t res;
+            int64_t begin=esp_timer_get_time();
             esp_err_t err = traffic_ingest(s_traffic, &msg, &res);
-            if (err != ESP_OK) {
-                ESP_LOGW(TAG, "traffic_ingest failed: %s", esp_err_to_name(err));
-            }
+            local_peak(&local_ingest_peak_us,(uint32_t)(esp_timer_get_time()-begin));
+            atomic_fetch_add_explicit(err==ESP_OK?&local_merged:&local_errors,1u,memory_order_relaxed);
         }
 
         // ~1 Hz aging pass: drop targets unheard past expiry and demote stale
@@ -414,7 +453,9 @@ static void traffic_task(void *arg)
         if (now - last_age_us >= ADSBIN_AGE_INTERVAL_US) {
             last_age_us = now;
             uint32_t expired = 0;
+            int64_t begin=esp_timer_get_time();
             traffic_age(s_traffic, now, &expired);
+            local_peak(&local_age_peak_us,(uint32_t)(esp_timer_get_time()-begin));
             if (expired) {
                 ESP_LOGD(TAG, "aged out %" PRIu32 " target(s)", expired);
             }

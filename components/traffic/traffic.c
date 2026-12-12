@@ -404,10 +404,8 @@ static void traffic_merge_msg(traffic_mgr_s *m, traffic_target_t *t,
         t->has_vertical_rate = true;
     }
 
-    // Any merge can move the target or arrive after an receiver_ref change, so refresh
-    // relative geometry once at the end rather than inside the position branch
-    // (cheap, and keeps "has position + has receiver_ref ⇒ has relative" airtight).
-    traffic_update_relative(m, t);
+    // Reference changes recompute all occupied targets under the same mutex.
+    if (msg->has_position) traffic_update_relative(m, t);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
