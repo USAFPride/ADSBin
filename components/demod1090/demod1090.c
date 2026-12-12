@@ -79,8 +79,8 @@ static const char *TAG = "demod1090";
 static demod1090_ctx_t s_ctx;
 
 /* RTL2832U offset-binary mid-scale. The dongle centres an "absolute zero" RF  */
-/* sample at code 127.4 on both I and Q; we subtract it before computing power. */
-#define DEMOD_DC_BIAS  127.4
+/* sample near code 127.5 on both I and Q; we subtract it before computing power. */
+#define DEMOD_DC_BIAS  127.5
 
 /* How long the task waits on the ring before looping to re-check `running`.    */
 /* Bounded so stop() is responsive; long enough that we rarely spin idle.       */
@@ -129,15 +129,15 @@ static inline void stats_unlock(void)
 /* ═══════════════════════════════════════════════════════════════════════════
  *  Magnitude LUT.
  *
- *  Build a 256×256 table mapping the raw (I,Q) byte pair to a 16-bit magnitude.
- *  We index it as lut[(I << 8) | Q]. The DC bias is removed first; the result
+ *  Build a 128×128 table mapping folded I/Q amplitudes to magnitude.
+ *  We index it as lut[(folded_I << 7) | folded_Q]. The DC bias is removed first; the result
  *  is scaled so the largest achievable magnitude (a corner of the I/Q square)
  *  maps to ~65535, giving the correlation sums the widest dynamic range without
  *  overflowing a uint16 per sample.
  * ═══════════════════════════════════════════════════════════════════════════ */
 static esp_err_t build_mag_lut(void)
 {
-    /* 64 KiB — allocate from internal RAM so the Core-0 hot loop never eats a  */
+    /* 32 KiB — allocate from internal RAM so the Core-0 hot loop never eats a */
     /* PSRAM cache miss on a per-sample lookup.                                 */
     s_ctx.mag_lut = (uint16_t *)heap_caps_malloc(DEMOD_MAG_LUT_SIZE * sizeof(uint16_t),
                                                  MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -156,13 +156,13 @@ static esp_err_t build_mag_lut(void)
 
     /* Fill every (I,Q) combination once. This is the only sqrt-per-sample we   */
     /* will ever pay — the hot loop is pure table loads after this.             */
-    for (int i = 0; i < 256; ++i) {
-        const double fi = (double)i - DEMOD_DC_BIAS;     /* centred I component */
-        for (int q = 0; q < 256; ++q) {
-            const double fq = (double)q - DEMOD_DC_BIAS; /* centred Q component */
+    for (int i = 0; i < 128; ++i) {
+        const double fi = (double)i + 0.5; /* folded magnitude */
+        for (int q = 0; q < 128; ++q) {
+            const double fq = (double)q + 0.5;
             double m = sqrt(fi * fi + fq * fq) * scale;  /* scaled magnitude    */
             if (m > 65535.0) m = 65535.0;                /* clamp to uint16     */
-            s_ctx.mag_lut[(i << 8) | q] = (uint16_t)(m + 0.5);
+            s_ctx.mag_lut[(i << 7) | q] = (uint16_t)(m + 0.5);
         }
     }
     return ESP_OK;
@@ -209,7 +209,11 @@ static uint32_t block_to_magnitude(const uint8_t *iq, uint32_t n_bytes)
     for (uint32_t s = 0; s < n_samples; ++s) {
         const uint8_t i_byte = iq[(s << 1)];        /* I sample */
         const uint8_t q_byte = iq[(s << 1) + 1];    /* Q sample */
-        out[s] = lut[((uint32_t)i_byte << 8) | q_byte];
+        /* Fold each unsigned sample about 127.5: 127/128 -> 0,
+         * 0/255 -> 127. Exact symmetry, same full-scale normalization. */
+        const uint32_t i = i_byte < 128u ? 127u-i_byte : i_byte-128u;
+        const uint32_t q = q_byte < 128u ? 127u-q_byte : q_byte-128u;
+        out[s] = lut[(i << 7) | q];
     }
     return n_samples;
 }
@@ -698,14 +702,23 @@ static void demod_task(void *arg)
             uint64_t df_totals[32];
             memcpy(df_totals, s_ctx.stats.validated_df, sizeof(df_totals));
             stats_unlock();
-            ESP_LOGI(TAG, "RECOVERY totals: phase=%llu crc=%llu reference_preambles=%llu",
-                     (unsigned long long)phase_total,
-                     (unsigned long long)crc_total,
-                     (unsigned long long)reference_total);
+            static uint64_t previous_recovery[6];
+            uint64_t recovery[6] = {phase_total,crc_total,reference_total,
+                                   reference_valid,weak_total,overlay_total};
+            uint64_t interval[6];
+            for (unsigned k=0;k<6u;++k) {
+                interval[k]=recovery[k]>=previous_recovery[k]
+                    ? recovery[k]-previous_recovery[k] : recovery[k];
+                previous_recovery[k]=recovery[k];
+            }
+            ESP_LOGI(TAG, "RECOVERY window: phase=%llu crc=%llu reference_preambles=%llu",
+                     (unsigned long long)interval[0],
+                     (unsigned long long)interval[1],
+                     (unsigned long long)interval[2]);
             ESP_LOGI(TAG, "RECOVERY additional: reference_valid=%llu weak=%llu df11_overlay=%llu",
-                     (unsigned long long)reference_valid,
-                     (unsigned long long)weak_total,
-                     (unsigned long long)overlay_total);
+                     (unsigned long long)interval[3],
+                     (unsigned long long)interval[4],
+                     (unsigned long long)interval[5]);
             static int64_t previous_us;
             static uint64_t previous_df[32];
             int64_t now_us = esp_timer_get_time();
@@ -781,7 +794,7 @@ esp_err_t demod1090_init(const demod1090_config_t *cfg)
         return ESP_ERR_NO_MEM;
     }
 
-    /* Build the 64 KiB magnitude LUT.                                          */
+    /* Build the 32 KiB magnitude LUT.                                          */
     esp_err_t err = build_mag_lut();
     if (err != ESP_OK) {
         vSemaphoreDelete(s_ctx.stats_mux);

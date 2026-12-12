@@ -75,6 +75,7 @@
 #include "remote_wireguard.h"
 #endif      // open SoftAP on the on-board C6 (esp-hosted, S10)
 #include "esp_timer.h"
+#include "esp_heap_caps.h"
 #include "status.h"         // LEDs + temperature watchdog
 
 /// Log tag for the application core.
@@ -166,6 +167,14 @@ static void rf_diag_task(void *arg)
                  (unsigned long)u.urb_prestats_max_us,
                  (unsigned long long)sampled,
                  (unsigned long long)(u.urb_submit_failures - prev_usb.urb_submit_failures));
+        ESP_LOGI("memory_diag",
+                 "internal_free=%u internal_min=%u internal_largest=%u psram_free=%u psram_min=%u psram_largest=%u",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),
+                 (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                 (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
         prev_usb = u;
         prev_demod = d;
         previous_us = now_us;

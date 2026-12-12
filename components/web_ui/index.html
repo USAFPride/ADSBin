@@ -897,6 +897,7 @@ $('mlatToggle').addEventListener('click',async()=>{
  }
 });
 let rfHistory=[];
+const RF_HISTORY_MAX=8;
 const rfFields={
  rfPreambles:'preambles',
  rfValidated:'frames_validated',
@@ -931,15 +932,15 @@ function renderRfValidation(d){
  rfHistory.push(sample);
  // With 3-second polling, keep the oldest point still within 10.5 seconds.
  // Report the true interval rather than extrapolating counts.
- while(rfHistory.length>1&&sample.ms-rfHistory[0].ms>10500)rfHistory.shift();
+ while(rfHistory.length>1&&(rfHistory.length>RF_HISTORY_MAX||sample.ms-rfHistory[0].ms>10500))rfHistory.shift();
  const prior=rfHistory[0],seconds=(sample.ms-prior.ms)/1000;
  if(seconds<=0)return;
  const delta=k=>sample[k]-prior[k];
  for(const [id,key] of Object.entries(rfFields))$(id).textContent=fmt(delta(key));
- const rate=(delta('frames_validated')/seconds).toFixed(1);
+ const rate=String(Math.round(delta('frames_validated')/seconds));
  $('rfValidatedRate').textContent=rate;
  $('messageRate').textContent=rate;
- $('rfAdsbRate').textContent=(delta('adsb_validated')/seconds).toFixed(1);
+ $('rfAdsbRate').textContent=String(Math.round(delta('adsb_validated')/seconds));
  $('rfValidationYield').textContent=delta('preambles')>0&&
   delta('frames_validated')<=delta('preambles')
   ?(100*delta('frames_validated')/delta('preambles')).toFixed(2)+'%':'\u2014';
