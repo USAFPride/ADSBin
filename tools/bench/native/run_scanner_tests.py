@@ -28,6 +28,7 @@ PREFIX = r"""
 #include "demod1090_core.h"
 #include "modes_crc.h"
 #include "modes_validation.h"
+#include "demod_stream.h"
 
 #define MODES_SHORT_BITS 56
 #define MODES_LONG_BITS 112
@@ -173,7 +174,49 @@ static void run_scan(
     process_magnitude(
         samples, count,
         1000000, 2000000, 1000000,
-        clock_valid, 0, 0);
+        clock_valid, 0, 0, false);
+}
+
+
+static void stream_feed(
+    demod_stream_t *s,
+    const uint16_t *m,
+    uint32_t n,
+    uint32_t seq,
+    uint64_t pair,
+    bool valid)
+{
+    uint16_t joined[2048];
+
+    if (!demod_stream_contiguous(s, seq, pair, valid))
+        demod_stream_reset(s);
+
+    const uint32_t prefix = s->count;
+
+    if (prefix + n > 2048u)
+        exit(2);
+
+    memcpy(joined, s->samples,
+           prefix * sizeof(uint16_t));
+
+    memcpy(joined + prefix, m,
+           n * sizeof(uint16_t));
+
+    uint64_t origin = pair - prefix;
+
+    int64_t us = prefix
+        ? s->first_us
+        : (int64_t)(origin / 2u);
+
+    uint32_t total = prefix + n;
+
+    uint32_t consumed = process_magnitude(
+        joined, total, us, 2000000u,
+        origin, valid, 0, 0, true);
+
+    demod_stream_save(
+        s, joined, total, consumed,
+        seq, origin, us, valid);
 }
 
 int main(void)
@@ -480,6 +523,128 @@ int main(void)
 
     puts("Additional Mode S validation: PASS");
 
+
+    /*
+     * Split one long frame at every possible internal
+     * sample boundary. Every split must recover exactly
+     * one frame with the same absolute Beast timestamp.
+     */
+    background(m, 1024);
+    inject(m, 80, fixture);
+
+    bool boundary_ok = true;
+
+    for (unsigned split = 1; split < 240; split++) {
+
+        demod_stream_t s = {0};
+        const unsigned cut = 80 + split;
+
+        reset_results();
+
+        stream_feed(&s, m, cut,
+                    1, 1000000, true);
+
+        stream_feed(&s, m + cut, 1024 - cut,
+                    2, 1000000 + cut, true);
+
+        if (emitted != 1 || recovered != 1 ||
+            invalid != 0 || ticks[0] != 6000480ULL ||
+            !clocks[0]) {
+            printf("Boundary failure at split %u\n", split);
+            boundary_ok = false;
+            break;
+        }
+    }
+
+    require(boundary_ok,
+            "All 239 long-frame split positions");
+
+    /* A discontinuity must never manufacture a frame. */
+
+    for (unsigned mode = 0; mode < 3; mode++) {
+
+        demod_stream_t s = {0};
+
+        reset_results();
+
+        stream_feed(&s, m, 200,
+                    1, 1000000, true);
+
+        stream_feed(
+            &s, m + 200, 824,
+            mode == 0 ? 3 : 2,
+            mode == 1 ? 1000201 : 1000200,
+            mode == 2 ? false : true);
+
+        require(emitted == 0,
+                "Discontinuous boundary rejected");
+    }
+
+    /* Several small contiguous chunks. */
+
+    demod_stream_t fragmented = {0};
+
+    reset_results();
+
+    for (unsigned pos = 0, seq = 1;
+         pos < 1024;
+         pos += 64, seq++) {
+
+        stream_feed(
+            &fragmented, m + pos, 64,
+            seq, 1000000 + pos, true);
+    }
+
+    require(emitted == 1 && recovered == 1,
+            "Multiple small contiguous blocks");
+
+    require(ticks[0] == 6000480ULL,
+            "Fragmented frame timestamp");
+
+    /* Consecutive frames must not be emitted twice. */
+
+    background(m, 1024);
+    inject(m, 80, fixture);
+    inject(m, 320, fixture);
+
+    demod_stream_t consecutive = {0};
+    reset_results();
+
+    for (unsigned pos = 0, seq = 1;
+         pos < 1024;
+         pos += 128, seq++) {
+
+        stream_feed(
+            &consecutive, m + pos, 128,
+            seq, 1000000 + pos, true);
+    }
+
+    require(emitted == 2 && recovered == 2,
+            "No duplicate boundary emissions");
+
+    require(ticks[1] - ticks[0] == 1440,
+            "Continuous timestamp spacing");
+
+    /* Weak frame in an otherwise high-power block.
+     * The former block-average gate could reject it.
+     */
+
+    for (unsigned i = 0; i < 1024; i++)
+        m[i] = 20000;
+
+    inject(m, 80, fixture);
+
+    reset_results();
+    run_scan(m, 1024, true);
+
+    require(emitted == 1 && recovered == 1,
+            "Weak frame in high-mean block");
+
+    require(ticks[0] == 6000480ULL,
+            "Weak-frame timestamp integrity");
+
+    puts("Continuous stream regression: PASS");
+
     puts("Scanner regression: PASS");
 
     return 0;
@@ -510,7 +675,7 @@ def main():
     )
 
     match = re.search(
-        r"^static void process_magnitude\(.*?^\}",
+        r"^static uint32_t process_magnitude\(.*?^\}",
         source, re.MULTILINE | re.DOTALL
     )
 

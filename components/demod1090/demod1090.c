@@ -68,6 +68,7 @@
 #include "demod1090_core.h"
 #include "modes_crc.h"
 #include "modes_validation.h"
+#include "demod_stream.h"
 #include "adsbin_types.h"
 #include "adsbin_err.h"
 
@@ -185,16 +186,19 @@ static uint32_t block_to_magnitude(const uint8_t *iq, uint32_t n_bytes)
     }
 
     /* Grow the scratch buffer if this block is larger than any we have seen.   */
-    if (n_samples > s_ctx.mag_cap) {
+    const uint32_t required =
+        n_samples + DEMOD_STREAM_TAIL;
+
+    if (required > s_ctx.mag_cap) {
         uint16_t *grown = (uint16_t *)heap_caps_realloc(
-            s_ctx.mag, n_samples * sizeof(uint16_t),
+            s_ctx.mag, required * sizeof(uint16_t),
             MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         if (!grown) {
             ESP_LOGE(TAG, "mag scratch realloc failed (%u samples)", (unsigned)n_samples);
             return 0;
         }
         s_ctx.mag     = grown;
-        s_ctx.mag_cap = n_samples;
+        s_ctx.mag_cap = required;
     }
 
     /* The hot transform: two byte loads + one LUT load per output sample. The  */
@@ -301,10 +305,11 @@ static void emit_frame(const uint8_t *data, int len_bytes, uint8_t score,
  *  @param block_t_us   capture time of the block's first sample
  *  @param rate_hz      sample rate (to map a sample offset back to a timestamp)
  * ═══════════════════════════════════════════════════════════════════════════ */
-static void process_magnitude(const uint16_t *m, uint32_t n,
+static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
                               int64_t block_t_us, uint32_t rate_hz,
                               uint64_t first_pair, bool sample_clock_valid,
-                              uint64_t cal_first_ticks, uint32_t cal_rate_sps)
+                              uint64_t cal_first_ticks, uint32_t cal_rate_sps,
+                              bool continuous)
 {
     /* Magnitude samples spanned by a full preamble+long frame, by just the     */
     /* preamble, and by a short (56-bit) frame. Precomputed once and reused for  */
@@ -322,10 +327,11 @@ static void process_magnitude(const uint16_t *m, uint32_t n,
     /* then classify as short or skip. Limiting the window to the long span      */
     /* instead would silently drop every short frame in the last ~110 µs of      */
     /* every block — a real recall loss on continuous air.                       */
-    if (n <= short_span) {
-        /* Block too small to contain even one short frame; nothing to do.      */
-        return;
-    }
+    const bool carry_enabled =
+        continuous && rate_hz == 2000000u;
+
+    if (carry_enabled ? n < 240u : n <= short_span)
+        return 0;
 
     /* Local counters batched so we touch the mutex once per block, not per hit.*/
     static modes_icao_cache_t icao_cache;
@@ -341,36 +347,9 @@ static void process_magnitude(const uint16_t *m, uint32_t n,
 
     /* Scan window: leave room for at least a short frame after every candidate. */
     /* (Longer candidates that overrun the tail are truncated by slice_bits.)    */
-    const uint32_t scan_end = n - short_span;
-
-    /* ── COARSE PRE-GATE (performance) ───────────────────────────────────────
-     * detect_preamble() is invoked at EVERY sample index, and each call does ~9
-     * fixed-point index computes + 9 magnitude loads + several compares. On quiet
-     * air the overwhelming majority of positions are noise and can be rejected by
-     * a SINGLE cheap comparison before paying for the full correlation.
-     *
-     * The gate must be STRICTLY WEAKER than detect_preamble's own checks so it can
-     * never reject a position the real detector would accept (zero recall loss).
-     *
-     * detect_preamble requires every pulse (including the first, p0) to exceed the
-     * strongest valley, and the valleys are >= 0 — so a real preamble's first
-     * pulse magnitude is well above the block's noise floor. p0 is sampled a
-     * quarter-bit into PULSE0 (t=0), which at our ~2.4 samples/µs lands within one
-     * sample of `start`. To stay provably permissive regardless of the exact
-     * rounding, the gate inspects the SMALL NEIGHBOURHOOD around the start sample
-     * (start..start+2) and keeps the position if ANY of those equals/exceeds the
-     * floor. That window strictly contains wherever p0 actually samples, so the
-     * gate can never discard a position detect_preamble would have accepted.
-     *
-     * The floor is a low fraction of the block's mean magnitude (mean/4): a genuine
-     * pulse towers over the mean, so the gate only ever drops obviously-quiet air.
-     */
-    uint64_t mag_sum = 0;
-    for (uint32_t k = 0; k < n; ++k) {
-        mag_sum += m[k];
-    }
-    const uint16_t mag_mean  = (uint16_t)(mag_sum / (n ? n : 1u));
-    const uint16_t gate_floor = (uint16_t)(mag_mean >> 2);   /* mean/4 */
+    const uint32_t scan_end = carry_enabled
+        ? n - 239u
+        : n - short_span;
 
     uint32_t j = 0;
     while (j < scan_end) {
@@ -378,13 +357,11 @@ static void process_magnitude(const uint16_t *m, uint32_t n,
         uint8_t  score = 0;
         uint16_t level = 0;
 
-        /* Coarse pre-gate: a real preamble's first pulse sits within start..start+2.
-         * If that whole neighbourhood is down in the noise, no preamble can begin
-         * here — skip the expensive correlation. This single (≤3-load) compare
-         * eliminates the vast majority of full detect_preamble() calls on quiet air.
-         * The window strictly covers p0's sample point, so it is provably permissive.
+        /*
+         * Necessary condition of the 2 MS/s detector.
+         * Never reject a candidate based on block-average power.
          */
-        if (m[j] <= gate_floor && m[j + 1] <= gate_floor && m[j + 2] <= gate_floor) {
+        if (rate_hz == 2000000u && m[j] <= m[j + 1u]) {
             ++j;
             continue;
         }
@@ -487,6 +464,7 @@ static void process_magnitude(const uint16_t *m, uint32_t n,
         s_ctx.stats.frames_validated += local_validated;
         stats_unlock();
     }
+    return j;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -499,6 +477,7 @@ static void process_magnitude(const uint16_t *m, uint32_t n,
 static void demod_task(void *arg)
 {
     (void)arg;
+    demod_stream_t stream_state = {0};
     s_ctx.task_alive = true;
     ESP_LOGI(TAG, "demod task up on core %d", (int)xPortGetCoreID());
 
@@ -566,9 +545,51 @@ static void demod_task(void *arg)
         uint32_t prof_c2 = esp_cpu_get_cycle_count();
 #endif
         if (n_samples) {
-            process_magnitude(s_ctx.mag, n_samples, t_cap, s_ctx.sample_rate_hz,
-                              first_pair, sample_clock_valid,
-                              cal_first_ticks, cal_rate_sps);
+#if !defined(CONFIG_ADSBIN_MLAT_CALIBRATE_THROUGHPUT)
+            if (s_ctx.sample_rate_hz == 2000000u) {
+                if (!demod_stream_contiguous(
+                        &stream_state, blk_seq,
+                        first_pair, sample_clock_valid)) {
+                    demod_stream_reset(&stream_state);
+                }
+
+                const uint32_t prefix = stream_state.count;
+                uint64_t origin_pair = first_pair;
+                int64_t origin_us = t_cap;
+
+                if (prefix) {
+                    memmove(s_ctx.mag + prefix, s_ctx.mag,
+                            n_samples * sizeof(uint16_t));
+                    memcpy(s_ctx.mag, stream_state.samples,
+                           prefix * sizeof(uint16_t));
+
+                    origin_pair -= prefix;
+                    origin_us = stream_state.first_us;
+                }
+
+                const uint32_t total = prefix + n_samples;
+
+                const uint32_t consumed = process_magnitude(
+                    s_ctx.mag, total, origin_us,
+                    s_ctx.sample_rate_hz, origin_pair,
+                    sample_clock_valid, 0, 0, true);
+
+                demod_stream_save(
+                    &stream_state, s_ctx.mag, total,
+                    consumed, blk_seq, origin_pair,
+                    origin_us, sample_clock_valid);
+            } else
+#endif
+            {
+                demod_stream_reset(&stream_state);
+                process_magnitude(
+                    s_ctx.mag, n_samples, t_cap,
+                    s_ctx.sample_rate_hz, first_pair,
+                    sample_clock_valid,
+                    cal_first_ticks, cal_rate_sps, false);
+            }
+        } else {
+            demod_stream_reset(&stream_state);
         }
 #if DEMOD1090_PROFILE
         uint32_t prof_c3 = esp_cpu_get_cycle_count();
