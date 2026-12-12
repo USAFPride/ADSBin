@@ -203,13 +203,17 @@ static uint32_t block_to_magnitude(const uint8_t *iq, uint32_t n_bytes)
     /* compiler unrolls this nicely; we keep locals to avoid repeated globals.  */
     const uint16_t *lut = s_ctx.mag_lut;
     uint16_t       *out = s_ctx.mag;
-    for (uint32_t s = 0; s < n_samples; ++s) {
-        const uint8_t i_byte = iq[(s << 1)];        /* I sample */
-        const uint8_t q_byte = iq[(s << 1) + 1];    /* Q sample */
-        /* Fold each unsigned sample about 127.5: 127/128 -> 0,
-         * 0/255 -> 127. Exact symmetry, same full-scale normalization. */
-        out[s] = lut[mag_row[i_byte] | mag_col[q_byte]];
+    const uint16_t *rows=mag_row;
+    const uint8_t *cols=mag_col;
+    uint32_t k=0;
+    for(;k+4u<=n_samples;k+=4u,iq+=8u,out+=4u){
+        out[0]=lut[rows[iq[0]]|cols[iq[1]]];
+        out[1]=lut[rows[iq[2]]|cols[iq[3]]];
+        out[2]=lut[rows[iq[4]]|cols[iq[5]]];
+        out[3]=lut[rows[iq[6]]|cols[iq[7]]];
     }
+    for(;k<n_samples;++k,iq+=2u,++out)
+        *out=lut[rows[iq[0]]|cols[iq[1]]];
     return n_samples;
 }
 
@@ -480,8 +484,13 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
         int got = primary_valid ? 112 : slice_bits(m, n, j,
             rate_hz == 2000000u ? 5 : MODES_LONG_BITS, data);
         unsigned frame_len = got >= 5 ? modes_transport_length(data[0] >> 3) : 0u;
-        if (!primary_valid && frame_len && rate_hz == 2000000u)
-            got = slice_bits(m, n, j, (int)(frame_len * 8u), data);
+        unsigned hard_len=frame_len;
+        uint32_t hard_sum=0;
+        bool have_hard_sum=false;
+        if (!primary_valid && frame_len && rate_hz == 2000000u){
+            got=demod1090_core_slice_quality(m,n,j,frame_len*8u,data,&hard_sum);
+            have_hard_sum=got==(int)(frame_len*8u);
+        }
         unsigned failure = got < 5 ? 1u : !frame_len ? 2u :
             got < (int)(frame_len * 8u) ? 1u : 3u;
         bool valid = failure == 3u &&
@@ -508,17 +517,14 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
         /* Full-frame contrast on failed complete hard slices. Never reject
          * already validated frames on contrast. */
         uint32_t frame_mean=UINT32_MAX;
-        if(!valid && failure==3u && rate_hz==2000000u){
-            uint32_t sum=0,bits=frame_len*8u;
-            for(unsigned bit=0;bit<bits;++bit){
-                const uint16_t *p=m+j+16u+2u*bit;
-                sum+=p[0]>p[1]?p[0]-p[1]:p[1]-p[0];
-            }
-            frame_mean=sum/bits;
-        }
+        if(have_hard_sum)frame_mean=hard_sum/(hard_len*8u);
 #if ADSBIN_FRAME_CONTRAST_GATE
-        if(unknown_icao && initial_df!=11u && frame_mean<768u)
+        if(unknown_icao && initial_df!=11u && frame_mean<ADSBIN_CONTRAST_MIN)
             recovery_noise=true;
+#endif
+#if ADSBIN_PROGRESSIVE_RECOVERY
+        if(unknown_icao && initial_df!=11u && header_sum<5u*ADSBIN_CONTRAST_MIN &&
+           frame_mean<1275u)recovery_noise=true;
 #endif
         if(recovery_noise)++local_noise_skip;
 
@@ -734,10 +740,13 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
 
         ++local_validated;
         if(rate_hz==2000000u && n-j>=16u+16u*frame_len){
-            uint32_t sum=0,bits=frame_len*8u;
-            for(unsigned bit=0;bit<bits;++bit){
-                const uint16_t *p=m+j+16u+2u*bit;
-                sum+=p[0]>p[1]?p[0]-p[1]:p[1]-p[0];
+            uint32_t sum=hard_sum,bits=frame_len*8u;
+            if(!have_hard_sum || frame_len!=hard_len){
+                sum=0;
+                for(unsigned bit=0;bit<bits;++bit){
+                    const uint16_t *p=m+j+16u+2u*bit;
+                    sum+=p[0]>p[1]?p[0]-p[1]:p[1]-p[0];
+                }
             }
             uint32_t mean=sum/bits;
             ++contrast_valid[mean<256u?0u:mean<768u?1u:mean<1275u?2u:3u];

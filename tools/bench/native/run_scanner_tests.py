@@ -114,6 +114,14 @@ static int slice_bits(
         m, n, start, bits, data);
 }
 
+static int test_slice_quality(const uint16_t *m,uint32_t n,uint32_t start,
+    unsigned bits,uint8_t *data,uint32_t *sum)
+{
+    sliced_bits+=bits;
+    return demod1090_core_slice_quality(m,n,start,bits,data,sum);
+}
+#define demod1090_core_slice_quality test_slice_quality
+
 static void emit_frame(
     const uint8_t *data, int len_bytes,
     uint8_t score, uint16_t level,
@@ -845,6 +853,15 @@ int main(void)
     run_scan(m,1024,true);
     require(recovered==2 && emitted==2,"Weak DF header recovery");
 #endif
+    background(m,1024);
+    inject(m,80,fixture);
+    uint8_t quality_bytes[14];
+    uint32_t quality_sum=0;
+    require(demod1090_core_slice_quality(m,1024,80,112,quality_bytes,&quality_sum)==112 &&
+            quality_sum==112u*900u && memcmp(quality_bytes,fixture,14)==0,
+            "Fused slicer exact payload and contrast");
+    require(demod1090_core_slice_quality(m,100,80,112,quality_bytes,&quality_sum)==2 &&
+            quality_sum==1800u,"Fused slicer truncated bounds");
     puts("Scanner regression: PASS");
 
     return 0;

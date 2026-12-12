@@ -205,6 +205,35 @@ bool demod1090_core_detect_preamble(uint32_t sample_rate_hz, uint64_t fp_samples
     return true;
 }
 
+int demod1090_core_slice_quality(const uint16_t *m,uint32_t n,uint32_t start,
+    unsigned bits,uint8_t *data,uint32_t *sum)
+{
+    uint32_t total=0;
+    *sum=0;
+    memset(data,0,14u);
+    if(start>n || n-start<16u || bits>112u)return 0;
+    unsigned available=(n-start-16u)/2u;
+    if(bits>available)bits=available;
+    const uint16_t *p=m+start+16u;
+    unsigned k=0;
+    for(;k+8u<=bits;k+=8u){
+        unsigned byte=0;
+        for(unsigned b=0;b<8u;++b,p+=2){
+            int delta=(int)p[0]-(int)p[1];
+            byte=(byte<<1)|(unsigned)(delta>0);
+            total+=(uint32_t)(delta<0?-delta:delta);
+        }
+        data[k>>3]=(uint8_t)byte;
+    }
+    for(;k<bits;++k,p+=2){
+        int delta=(int)p[0]-(int)p[1];
+        if(delta>0)data[k>>3]|=(uint8_t)(1u<<(7u-(k&7u)));
+        total+=(uint32_t)(delta<0?-delta:delta);
+    }
+    *sum=total;
+    return (int)bits;
+}
+
 int demod1090_core_slice_bits(uint32_t sample_rate_hz, uint64_t fp_samples_per_us,
                             const uint16_t *m, uint32_t n, uint32_t start,
                       int want_bits, uint8_t *out_data)

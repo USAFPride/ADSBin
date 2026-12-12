@@ -36,6 +36,16 @@ int demod1090_core_slice_bits(
     int want_bits,
     uint8_t *out_data);
 
+/* Fused hard slicing and contrast, exact 2 MS/s PPM geometry. */
+int demod1090_core_slice_quality(const uint16_t *m,uint32_t n,uint32_t start,
+    unsigned bits,uint8_t *data,uint32_t *sum);
+#ifndef ADSBIN_CONTRAST_MIN
+#define ADSBIN_CONTRAST_MIN 768u
+#endif
+#ifndef ADSBIN_PROGRESSIVE_RECOVERY
+#define ADSBIN_PROGRESSIVE_RECOVERY 0
+#endif
+
 /* Bounded dump1090-style recovery at 2 MS/s. The original buffer is read-only. */
 bool demod1090_core_phase_retry(const uint16_t *m, uint32_t n,
                               uint32_t start, unsigned bits,

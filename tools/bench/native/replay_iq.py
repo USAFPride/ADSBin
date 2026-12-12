@@ -60,6 +60,17 @@ int main(int argc,char **argv)
         (unsigned long long)s_ctx.stats.advanced_recovered,
         (unsigned long long)s_ctx.stats.split_recovered,
         (double)(clock()-started)/CLOCKS_PER_SEC);
+    printf("DF0=%llu DF4=%llu DF5=%llu DF11=%llu DF16=%llu DF17=%llu DF18=%llu DF20=%llu DF21=%llu noise_skips=%llu\n",
+        (unsigned long long)s_ctx.stats.validated_df[0],
+        (unsigned long long)s_ctx.stats.validated_df[4],
+        (unsigned long long)s_ctx.stats.validated_df[5],
+        (unsigned long long)s_ctx.stats.validated_df[11],
+        (unsigned long long)s_ctx.stats.validated_df[16],
+        (unsigned long long)s_ctx.stats.validated_df[17],
+        (unsigned long long)s_ctx.stats.validated_df[18],
+        (unsigned long long)s_ctx.stats.validated_df[20],
+        (unsigned long long)s_ctx.stats.validated_df[21],
+        (unsigned long long)s_ctx.stats.noise_recovery_skipped);
     return 0;
 }
 """
@@ -98,14 +109,17 @@ def main():
             recording.write_bytes((low*100+pre+body+low*660)*100+low*240)
         src=work/"replay.c"
         src.write_text(prefix+"\n"+scanner.group(0)+"\n"+DRIVER,encoding="utf-8")
-        for label,recovery,primary,two,ttl,header,noise in (
-            ("established decoder","0","0","0","60000000LL","0","0"),
-            ("current default","1","0","0","60000000LL","1","1"),
-            ("reference primary","1","1","0","60000000LL","1","1"),
-            ("reference + two bit","1","0","1","60000000LL","1","1"),
-            ("longer ICAO trust","1","0","0","120000000LL","1","1"),
-            ("without header recovery","1","0","0","60000000LL","0","1"),
-            ("without recovery noise gate","1","0","0","60000000LL","1","0"),
+        for label,recovery,primary,two,ttl,header,noise,threshold,progressive in (
+            ("established decoder","0","0","0","60000000LL","0","0","768","0"),
+            ("current default","1","0","0","60000000LL","1","1","768","0"),
+            ("reference primary","1","1","0","60000000LL","1","1","768","0"),
+            ("reference + two bit","1","0","1","60000000LL","1","1","768","0"),
+            ("longer ICAO trust","1","0","0","120000000LL","1","1","768","0"),
+            ("without header recovery","1","0","0","60000000LL","0","1","768","0"),
+            ("without recovery noise gate","1","0","0","60000000LL","1","0","768","0"),
+            ("contrast 1024","1","0","0","60000000LL","1","1","1024","0"),
+            ("contrast 1275","1","0","0","60000000LL","1","1","1275","0"),
+            ("progressive recovery","1","0","0","60000000LL","1","1","768","1"),
         ):
             exe=work/("replay.exe" if os.name=="nt" else "replay")
             subprocess.run([gcc,"-std=c11","-O2","-DADSBIN_REFERENCE_RECOVERY="+recovery,
@@ -113,6 +127,7 @@ def main():
                 "-DMODES_ICAO_TTL_US="+ttl,"-DADSBIN_HEADER_RECOVERY="+header,
                 "-DADSBIN_RECOVERY_NOISE_GATE="+noise,
                 "-DADSBIN_FRAME_CONTRAST_GATE="+noise,
+                "-DADSBIN_CONTRAST_MIN="+threshold,"-DADSBIN_PROGRESSIVE_RECOVERY="+progressive,
                 "-I",str(DEMOD),"-I",str(COMMON/"include"),str(src),
                 str(DEMOD/"demod1090_core.c"),str(COMMON/"modes_crc.c"),
                 "-lm","-o",str(exe)],check=True)
