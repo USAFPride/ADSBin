@@ -786,6 +786,26 @@ int main(void)
     require(s_ctx.stats.validated_df[17]==2, "DF17 count");
     require(ticks[1]-ticks[0]==1440, "Address repair timestamp");
 
+    /* Reference-style slicing with full-scale synthetic symbols. */
+    background(m, 1024);
+    inject(m, 80, fixture);
+    for (unsigned k=0;k<240u;++k) m[80u+k]*=20u;
+    uint8_t ref_data[14];
+    unsigned ref_bits=0;
+    uint16_t ref_signal=0, ref_weak=0;
+    require(demod1090_core_reference_slice(m,1024,80,false,
+                ref_data,&ref_bits,&ref_signal,&ref_weak),
+            "Reference high-contrast frame");
+    require(ref_bits==112u && memcmp(ref_data,fixture,14)==0,
+            "Reference payload and length");
+    require(!demod1090_core_reference_slice(m,200,80,true,
+                ref_data,&ref_bits,&ref_signal,&ref_weak),
+            "Reference phase bounds");
+    background(m,1024);
+    require(!demod1090_core_reference_slice(m,1024,80,false,
+                ref_data,&ref_bits,&ref_signal,&ref_weak),
+            "Reference noise rejection");
+
     puts("Scanner regression: PASS");
 
     return 0;
@@ -864,7 +884,8 @@ def main():
             encoding="utf-8"
         )
 
-        for opt in ("-O0", "-O2"):
+        for opt, recovery in (("-O0", "0"), ("-O2", "0"),
+                              ("-O0", "1"), ("-O2", "1")):
 
             binary = work / (
                 "scanner.exe" if os.name == "nt"
@@ -875,7 +896,7 @@ def main():
                   flush=True)
 
             subprocess.run([
-                gcc, "-std=c11", opt,
+                gcc, "-std=c11", opt, "-DADSBIN_REFERENCE_RECOVERY="+recovery,
                 "-Wall", "-Wextra", "-Werror",
                 "-I", str(DEMOD),
                 "-I", str(COMMON / "include"),

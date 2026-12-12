@@ -368,6 +368,9 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
     uint32_t reference_budget = n / 256u;
     uint32_t repair_budget = n / 128u;
     uint32_t weak_budget = n / 128u;
+#if ADSBIN_REFERENCE_RECOVERY
+    uint32_t advanced_budget = n / 128u;
+#endif
     uint32_t j = 0;
     while (j < scan_end) {
 
@@ -505,6 +508,58 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
                 ++local_weak_recovered;
             }
         }
+#if ADSBIN_REFERENCE_RECOVERY
+        /* Two reference-style attempts, only after the established decoder
+         * fails. This preserves weak frames already accepted by that path.
+         * No frame may bypass transport validation or CRC revalidation. */
+        if (!valid && rate_hz==2000000u && advanced_budget &&
+            n-j>=240u) {
+            --advanced_budget;
+            for (unsigned attempt=0;attempt<2u && !valid;++attempt) {
+                uint8_t candidate[14];
+                unsigned bits=0;
+                uint16_t signal=0,weakest=UINT16_MAX;
+                if (!demod1090_core_reference_slice(m,n,j,attempt!=0,
+                    candidate,&bits,&signal,&weakest)) continue;
+                unsigned len=bits/8u;
+                unsigned df=candidate[0]>>3;
+                if (modes_transport_validate(&icao_cache,candidate,len,rx_us)) {
+                    valid=true;
+                    if (attempt) ++local_phase_recovered;
+                    else ++local_weak_recovered;
+                } else if (len==14u && (df==17u || df==18u)) {
+                    uint32_t syndrome;
+                    if (adsbin_modes_crc_syndrome(candidate,len,&syndrome)) {
+                        int bit=adsbin_modes_crc_repair_position(syndrome);
+                        if (bit>=5) {
+                            const uint16_t *p=m+j+16u+2u*(unsigned)bit;
+                            uint32_t delta=p[0]>p[1] ? p[0]-p[1] : p[1]-p[0];
+                            uint8_t mask=(uint8_t)(1u<<(7u-((unsigned)bit&7u)));
+                            candidate[(unsigned)bit>>3]^=mask;
+                            uint32_t addr=((uint32_t)candidate[1]<<16)|
+                                ((uint32_t)candidate[2]<<8)|candidate[3];
+                            /* Relax to half the preamble level for known
+                             * DF17; unknown DF17/DF18 only payload/parity,
+                             * weakest symbol and strong frame-wide contrast.
+                             * Repaired frames never establish ICAO trust. */
+                            bool known=df==17u && modes_icao_known(&icao_cache,addr,rx_us);
+                            bool confidence=(known && delta*2u<=level) ||
+                                (bit>=32 && (unsigned)bit==weakest &&
+                                 delta<256u && signal>=2550u);
+                            if (confidence && adsbin_modes_crc_es_valid(candidate,len)) {
+                                valid=true;
+                                ++local_crc_recovered;
+                            }
+                        }
+                    }
+                }
+                if (valid) {
+                    memcpy(data,candidate,len);
+                    frame_len=len;
+                }
+            }
+        }
+#endif
         if (!valid) {
             if (failure == 1u) ++local_incomplete;
             else if (failure == 2u) ++local_unsupported;

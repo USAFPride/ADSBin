@@ -50,6 +50,14 @@ bool demod1090_core_reference_preamble(const uint16_t *m, uint32_t n,
 bool demod1090_core_weak_retry(const uint16_t *m, uint32_t n,
     uint32_t start, unsigned bits, uint16_t level, uint8_t *data);
 
+/* Experimental reference-style recovery, fixed 2 MS/s.
+ * Compile with -DADSBIN_REFERENCE_RECOVERY=0 for baseline comparison. */
+#ifndef ADSBIN_REFERENCE_RECOVERY
+#define ADSBIN_REFERENCE_RECOVERY 1
+#endif
+bool demod1090_core_reference_slice(const uint16_t *m, uint32_t n,
+    uint32_t start, bool phase, uint8_t *data, unsigned *bits,
+    uint16_t *signal, uint16_t *weak_mask_index);
 #ifdef __cplusplus
 }
 #endif

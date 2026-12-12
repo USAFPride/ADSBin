@@ -407,3 +407,70 @@ bool demod1090_core_weak_retry(const uint16_t *m, uint32_t n,
     }
     return changes != 0u;
 }
+
+/* Reference-style slicing and fixed-point phase correction derived from
+ * antirez/dump1090 efe64db3c6ba1520291331628a33c1e208e851a6.
+ * Copyright and redistribution notice above. The phase correction algorithm
+ * is credited to Oliver Jowett. Keep shared input magnitudes immutable.
+ */
+bool demod1090_core_reference_slice(const uint16_t *m, uint32_t n,
+    uint32_t start, bool phase, uint8_t *data, unsigned *bits,
+    uint16_t *signal, uint16_t *weak_mask_index)
+{
+    if (start>=n || n-start<240u) return false;
+    const uint16_t *p=m+start;
+    const uint16_t *a=p+16u;
+    uint16_t scratch[224];
+    if (phase) {
+        uint32_t on=(uint32_t)p[0]+p[2]+p[7]+p[9];
+        uint32_t early=2u*((uint32_t)(start ? p[-1] : p[6])+p[6]);
+        uint32_t late=2u*((uint32_t)p[3]+p[10]);
+        uint32_t leak=early>late ? early : late;
+        if (!on || !leak) return false;
+        memcpy(scratch,a,sizeof(scratch));
+        uint32_t adjust=16384u*leak/(leak+on);
+        uint32_t up=16384u+adjust,down=16384u-adjust;
+        if (early>late) {
+            scratch[223]=phase_scale(scratch[223],up);
+            for (unsigned j=222;j>0;j-=2)
+                scratch[j-1]=phase_scale(scratch[j-1],
+                    scratch[j]>scratch[j+1] ? down : up);
+        } else {
+            scratch[0]=phase_scale(scratch[0],up);
+            for (unsigned j=0;j<222;j+=2)
+                scratch[j+2]=phase_scale(scratch[j+2],
+                    scratch[j]>scratch[j+1] ? up : down);
+        }
+        a=scratch;
+    }
+    memset(data,0,14u);
+    uint32_t sum=0, weakest=UINT32_MAX;
+    unsigned limit=112u;
+    bool previous=false;
+    *weak_mask_index=UINT16_MAX;
+    for (unsigned b=0;b<limit;++b) {
+        uint32_t first=a[2u*b],second=a[2u*b+1u];
+        uint32_t delta=first>second ? first-second : second-first;
+        bool decision=b>0u && delta<256u ? previous : first>second;
+        if (b==0u && first==second) return false;
+        if (decision) data[b>>3]|=(uint8_t)(1u<<(7u-(b&7u)));
+        previous=decision;
+        sum+=delta;
+        if (b>=5u && delta<weakest) {
+            weakest=delta;
+            *weak_mask_index=(uint16_t)b;
+        }
+        if (b==4u) {
+            switch (data[0]>>3) {
+            case 0: case 4: case 5: case 11: limit=56u; break;
+            case 16: case 17: case 18: case 20: case 21: break;
+            default: return false;
+            }
+        }
+    }
+    *bits=limit;
+    *signal=(uint16_t)(sum/limit);
+    /* Reference average symbol-difference gate, on its approximately
+     * full-scale 16-bit magnitude range. Applied only to new recovery. */
+    return *signal>=1275u;
+}
