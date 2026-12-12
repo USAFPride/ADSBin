@@ -357,23 +357,18 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
         uint8_t  score = 0;
         uint16_t level = 0;
 
-        /*
-         * Necessary condition of the 2 MS/s detector.
-         * Never reject a candidate based on block-average power.
-         */
-        if (rate_hz == 2000000u && m[j] <= m[j + 1u]) {
-            ++j;
-            continue;
+        const bool aligned =
+            (rate_hz != 2000000u || m[j] > m[j+1u]) &&
+            detect_preamble(m, n, j, &score, &level) &&
+            score >= s_ctx.preamble_threshold;
+        uint16_t a = 0, b = 0, noise = 0;
+        uint8_t split_score = 0;
+        bool split = false;
+        if (!aligned && rate_hz == 2000000u) {
+            split = demod1090_split_preamble(m, n, j,
+                s_ctx.preamble_threshold, &a, &b, &noise, &split_score);
         }
-
-        /* Full preamble correlation. On a miss, step one sample and keep hunting.*/
-        if (!detect_preamble(m, n, j, &score, &level)) {
-            ++j;
-            continue;
-        }
-
-        /* Threshold the correlation quality against the configured minimum.    */
-        if (score < s_ctx.preamble_threshold) {
+        if (!aligned && !split) {
             ++j;
             continue;
         }
@@ -401,40 +396,59 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
         (void)cal_rate_sps;
 #endif
 
-        /* Slice the maximum 112 bits; the DF tells us if it is really short.   */
         uint8_t data[MODES_LONG_BYTES];
-        int got = slice_bits(m, n, j, MODES_LONG_BITS, data);
-
-        /*
-         * Reject unsupported, incomplete or parity-invalid candidates
-         * without skipping potentially valid preambles behind them.
-         *
-         * Supported Mode S formats require DF-specific validation.
+        int got = 0;
+        unsigned frame_len = 0;
+        bool valid = false;
+        unsigned rejection = 1; /* incomplete */
+        if (aligned) {
+            got = slice_bits(m, n, j, MODES_LONG_BITS, data);
+            if (got >= 5) {
+                frame_len = modes_transport_length(data[0] >> 3);
+                rejection = frame_len == 0u ? 2u : 1u;
+                if (frame_len && got >= (int)(frame_len * 8u)) {
+                    rejection = 3;
+                    valid = modes_transport_validate(
+                        &icao_cache, data, frame_len, rx_us);
+                }
+            }
+        }
+        /* Alternate phase candidates initially require direct parity.
+         * Do not multiply the false-accept probability of address parity.
          */
-        if (got < 5) {
-            ++local_incomplete;
-            ++j;
-            continue;
+        if (!valid && rate_hz == 2000000u) {
+            if (aligned)
+                split = demod1090_split_preamble(m, n, j,
+                    s_ctx.preamble_threshold, &a, &b, &noise, &split_score);
+            if (split) {
+                got = demod1090_split_slice(m, n, j, MODES_LONG_BITS,
+                                            a, b, noise, data);
+                uint8_t df = got >= 5 ? data[0] >> 3 : 255u;
+                if (got == MODES_LONG_BITS && (df == 17u || df == 18u)) {
+                    valid = modes_transport_validate(&icao_cache, data, 14u, rx_us);
+                    if (valid) frame_len = 14u;
+                }
+                if (!valid && got >= MODES_SHORT_BITS) {
+                    got = demod1090_split_slice(m, n, j, MODES_SHORT_BITS,
+                                                a, b, noise, data);
+                    if (got == MODES_SHORT_BITS && (data[0] >> 3) == 11u) {
+                        valid = modes_transport_validate(&icao_cache, data, 7u, rx_us);
+                        if (valid) frame_len = 7u;
+                    }
+                }
+                if (valid) {
+                    score = split_score;
+                    uint32_t peak = (uint32_t)noise + (a > b ? a : b);
+                    level = (uint16_t)(peak > 65535u ? 65535u : peak);
+                } else if (!aligned) {
+                    rejection = 3;
+                }
+            }
         }
-
-        const uint8_t df = data[0] >> 3;
-        const unsigned frame_len = modes_transport_length(df);
-
-        if (frame_len == 0u) {
-            ++local_unsupported;
-            ++j;
-            continue;
-        }
-
-        if (got < (int)(frame_len * 8u)) {
-            ++local_incomplete;
-            ++j;
-            continue;
-        }
-
-        if (!modes_transport_validate(
-                &icao_cache, data, frame_len, rx_us)) {
-            ++local_crc_failed;
+        if (!valid) {
+            if (rejection == 1) ++local_incomplete;
+            else if (rejection == 2) ++local_unsupported;
+            else ++local_crc_failed;
             ++j;
             continue;
         }
