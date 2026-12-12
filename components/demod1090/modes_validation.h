@@ -42,12 +42,15 @@ static inline void modes_icao_learn(
         return;
 
     unsigned base=modes_icao_slot(address), victim=base;
+    bool available=false;
     for(unsigned k=base;k<base+4u;++k){
         modes_icao_entry_t *e=&cache->entries[k];
         if(e->address==address){victim=k;break;}
         if(!e->address || e->seen_us>now_us ||
-           now_us-e->seen_us>=MODES_ICAO_TTL_US){victim=k;break;}
-        if(e->seen_us<cache->entries[victim].seen_us)victim=k;
+           now_us-e->seen_us>=MODES_ICAO_TTL_US){
+            if(!available){victim=k;available=true;}
+        }else if(!available && e->seen_us<cache->entries[victim].seen_us)
+            victim=k;
     }
     cache->entries[victim].address=address;
     cache->entries[victim].seen_us=now_us;

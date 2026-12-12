@@ -819,12 +819,12 @@ int main(void)
     require(emitted==1 && recovered==1,"Clean frame under recovery pressure");
     recovery_pressure=0;
     static modes_icao_cache_t collision_cache;
-    uint32_t aa=0xABC123u, bb=aa+1u;
-    while(modes_icao_slot(aa)!=modes_icao_slot(bb))++bb;
-    modes_icao_learn(&collision_cache,aa,1000);
-    modes_icao_learn(&collision_cache,bb,1001);
-    require(modes_icao_known(&collision_cache,aa,1002) &&
-            modes_icao_known(&collision_cache,bb,1002),"ICAO collision retention");
+    uint32_t collision_a=0xABC123u, collision_b=collision_a+1u;
+    while(modes_icao_slot(collision_a)!=modes_icao_slot(collision_b))++collision_b;
+    modes_icao_learn(&collision_cache,collision_a,1000);
+    modes_icao_learn(&collision_cache,collision_b,1001);
+    require(modes_icao_known(&collision_cache,collision_a,1002) &&
+            modes_icao_known(&collision_cache,collision_b,1002),"ICAO collision retention");
     puts("Scanner regression: PASS");
 
     return 0;
