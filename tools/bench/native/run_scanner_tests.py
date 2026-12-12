@@ -41,6 +41,10 @@ static struct {
     uint8_t preamble_threshold;
     struct {
         uint64_t preambles_detected;
+        uint64_t candidates_incomplete;
+        uint64_t candidates_unsupported_df;
+        uint64_t candidates_crc_failed;
+        uint64_t frames_validated;
     } stats;
 } s_ctx = {
     .sample_rate_hz = 2000000,
@@ -113,7 +117,7 @@ static void reset_results(void)
     emitted = 0;
     invalid = 0;
     recovered = 0;
-    s_ctx.stats.preambles_detected = 0;
+    memset(&s_ctx.stats, 0, sizeof(s_ctx.stats));
 }
 
 static void require(bool condition, const char *name)
@@ -218,6 +222,9 @@ int main(void)
 
     require(emitted == 0, "CRC-invalid rejection");
 
+    require(s_ctx.stats.candidates_crc_failed >= 1,
+            "CRC rejection counter");
+
     background(m, 1024);
     inject(m, 80, fixture);
     inject(m, 320, fixture);
@@ -240,6 +247,26 @@ int main(void)
     require(emitted == 0,
             "Truncated frame rejection");
 
+    require(s_ctx.stats.candidates_incomplete >= 1,
+            "Incomplete candidate counter");
+
+    /* Unsupported frame with a genuine preamble. */
+    uint8_t unsupported[14];
+    memcpy(unsupported, fixture, 14);
+    unsupported[0] = 4u << 3;
+
+    background(m, 1024);
+    inject(m, 80, unsupported);
+
+    reset_results();
+    run_scan(m, 1024, true);
+
+    require(emitted == 0,
+            "Unsupported DF rejection");
+
+    require(s_ctx.stats.candidates_unsupported_df >= 1,
+            "Unsupported DF counter");
+
     reset_results();
 
     run_scan(corpus,
@@ -260,6 +287,37 @@ int main(void)
 
     require(s_ctx.stats.preambles_detected == 156,
             "Expected candidate count");
+
+    printf("Incomplete candidates: %llu\n",
+        (unsigned long long)s_ctx.stats.candidates_incomplete);
+
+    printf("Unsupported candidates: %llu\n",
+        (unsigned long long)s_ctx.stats.candidates_unsupported_df);
+
+    printf("CRC-failed candidates: %llu\n",
+        (unsigned long long)s_ctx.stats.candidates_crc_failed);
+
+    printf("Validated frames: %llu\n",
+        (unsigned long long)s_ctx.stats.frames_validated);
+
+    uint64_t rejected =
+        s_ctx.stats.candidates_incomplete +
+        s_ctx.stats.candidates_unsupported_df +
+        s_ctx.stats.candidates_crc_failed;
+
+    require(rejected == 56,
+            "Rejected candidate total");
+
+    require(s_ctx.stats.frames_validated == 100,
+            "Validated frame total");
+
+    require(
+        s_ctx.stats.preambles_detected ==
+        rejected + s_ctx.stats.frames_validated,
+        "Candidate accounting invariant");
+
+    require(s_ctx.stats.frames_validated == emitted,
+            "Validated/emitted accounting");
 
     bool timestamps_ok = true;
 

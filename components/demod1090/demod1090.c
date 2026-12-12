@@ -328,6 +328,10 @@ static void process_magnitude(const uint16_t *m, uint32_t n,
 
     /* Local counters batched so we touch the mutex once per block, not per hit.*/
     uint64_t local_preambles = 0;
+    uint64_t local_incomplete = 0;
+    uint64_t local_unsupported = 0;
+    uint64_t local_crc_failed = 0;
+    uint64_t local_validated = 0;
 
     /* Per-bit sample stride in microseconds, used to timestamp each frame at   */
     /* its true preamble position rather than the block start.                  */
@@ -429,11 +433,36 @@ static void process_magnitude(const uint16_t *m, uint32_t n,
          * Only long DF17/18 frames are authorized at this stage.
          * Additional Mode S formats require DF-specific validation.
          */
-        if (got < MODES_LONG_BITS ||
-            !adsbin_modes_crc_es_valid(data, MODES_LONG_BYTES)) {
+        /* A candidate must contain its complete DF field. */
+        if (got < 5) {
+            ++local_incomplete;
             ++j;
             continue;
         }
+
+        const uint8_t df = data[0] >> 3;
+
+        /* Only DF17/18 are enabled in this implementation. */
+        if (df != 17u && df != 18u) {
+            ++local_unsupported;
+            ++j;
+            continue;
+        }
+
+        if (got < MODES_LONG_BITS) {
+            ++local_incomplete;
+            ++j;
+            continue;
+        }
+
+        if (!adsbin_modes_crc_es_valid(
+                data, MODES_LONG_BYTES)) {
+            ++local_crc_failed;
+            ++j;
+            continue;
+        }
+
+        ++local_validated;
 
         emit_frame(data, MODES_LONG_BYTES, score, level,
                    rx_us, beast_ticks, clock_valid);
@@ -449,6 +478,10 @@ static void process_magnitude(const uint16_t *m, uint32_t n,
     if (local_preambles) {
         stats_lock();
         s_ctx.stats.preambles_detected += local_preambles;
+        s_ctx.stats.candidates_incomplete += local_incomplete;
+        s_ctx.stats.candidates_unsupported_df += local_unsupported;
+        s_ctx.stats.candidates_crc_failed += local_crc_failed;
+        s_ctx.stats.frames_validated += local_validated;
         stats_unlock();
     }
 }
