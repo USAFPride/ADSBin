@@ -343,6 +343,9 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
     uint64_t local_phase_recovered = 0;
     uint64_t local_crc_recovered = 0;
     uint64_t local_reference_preambles = 0;
+    uint64_t local_reference_valid = 0;
+    uint64_t local_weak_recovered = 0;
+    uint64_t local_df11_overlay = 0;
 
     /* Per-bit sample stride in microseconds, used to timestamp each frame at   */
     /* its true preamble position rather than the block start.                  */
@@ -358,11 +361,13 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
     uint32_t phase_budget = n / 128u;
     uint32_t reference_budget = n / 256u;
     uint32_t repair_budget = n / 128u;
+    uint32_t weak_budget = n / 128u;
     uint32_t j = 0;
     while (j < scan_end) {
 
         uint8_t  score = 0;
         uint16_t level = 0;
+        bool reference_hit = false;
 
         /*
          * Necessary condition of the 2 MS/s detector.
@@ -385,6 +390,7 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
             }
             --reference_budget;
             ++local_reference_preambles;
+            reference_hit = true;
         }
 
         /* Threshold the correlation quality against the configured minimum.    */
@@ -471,6 +477,23 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
                 }
             }
         }
+        /* Keep the previously verified single-bit recovery path first.
+         * Weak-bit retry is a separate, bounded direct-parity fallback. */
+        if (!valid && failure == 3u && rate_hz == 2000000u &&
+            frame_len == 14u && (data[0] >> 3) == 17u && weak_budget) {
+            uint32_t addr = ((uint32_t)data[1]<<16) |
+                            ((uint32_t)data[2]<<8) | data[3];
+            --weak_budget;
+            uint8_t weak_data[MODES_LONG_BYTES];
+            if (modes_icao_known(&icao_cache, addr, rx_us) &&
+                demod1090_core_weak_retry(m, n, j, 112u, level, weak_data) &&
+                memcmp(weak_data, data, 4u) == 0 &&
+                adsbin_modes_crc_es_valid(weak_data, 14u)) {
+                memcpy(data, weak_data, 14u);
+                valid = true;
+                ++local_weak_recovered;
+            }
+        }
         if (!valid) {
             if (failure == 1u) ++local_incomplete;
             else if (failure == 2u) ++local_unsupported;
@@ -480,6 +503,12 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
         }
 
         ++local_validated;
+        if (reference_hit) ++local_reference_valid;
+        if ((data[0] >> 3) == 11u) {
+            uint32_t syndrome;
+            if (adsbin_modes_crc_syndrome(data, 7u, &syndrome) && syndrome)
+                ++local_df11_overlay;
+        }
 
         emit_frame(data, (int)frame_len, score, level,
                    rx_us, beast_ticks, clock_valid);
@@ -505,6 +534,9 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
         s_ctx.stats.phase_recovered += local_phase_recovered;
         s_ctx.stats.crc_recovered += local_crc_recovered;
         s_ctx.stats.reference_preambles += local_reference_preambles;
+        s_ctx.stats.reference_valid += local_reference_valid;
+        s_ctx.stats.weak_recovered += local_weak_recovered;
+        s_ctx.stats.df11_overlay += local_df11_overlay;
         stats_unlock();
     }
     return j;
@@ -650,11 +682,18 @@ static void demod_task(void *arg)
             uint64_t phase_total = s_ctx.stats.phase_recovered;
             uint64_t crc_total = s_ctx.stats.crc_recovered;
             uint64_t reference_total = s_ctx.stats.reference_preambles;
+            uint64_t reference_valid = s_ctx.stats.reference_valid;
+            uint64_t weak_total = s_ctx.stats.weak_recovered;
+            uint64_t overlay_total = s_ctx.stats.df11_overlay;
             stats_unlock();
             ESP_LOGI(TAG, "RECOVERY totals: phase=%llu crc=%llu reference_preambles=%llu",
                      (unsigned long long)phase_total,
                      (unsigned long long)crc_total,
                      (unsigned long long)reference_total);
+            ESP_LOGI(TAG, "RECOVERY additional: reference_valid=%llu weak=%llu df11_overlay=%llu",
+                     (unsigned long long)reference_valid,
+                     (unsigned long long)weak_total,
+                     (unsigned long long)overlay_total);
             s_mag_cyc = s_scan_cyc = s_blocks = 0;
         }
 #endif

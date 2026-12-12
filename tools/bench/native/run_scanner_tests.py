@@ -50,6 +50,9 @@ static struct {
         uint64_t phase_recovered;
         uint64_t crc_recovered;
         uint64_t reference_preambles;
+        uint64_t reference_valid;
+        uint64_t weak_recovered;
+        uint64_t df11_overlay;
     } stats;
 } s_ctx = {
     .sample_rate_hz = 2000000,
@@ -474,9 +477,21 @@ int main(void)
 
     candidate[6] ^= 1;
 
+    require(modes_transport_validate(
+                &policy_cache, candidate, 7, 2000),
+            "DF11 known-aircraft overlay accepted");
     require(!modes_transport_validate(
-                &policy_cache, candidate, 7, 1000),
-            "DF11 nonzero overlay rejected");
+                &policy_cache, candidate, 7, 1000+MODES_ICAO_TTL_US),
+            "DF11 overlay does not renew trust");
+    modes_icao_cache_t empty_cache = {0};
+    require(!modes_transport_validate(
+                &empty_cache, candidate, 7, 2000),
+            "DF11 unknown-aircraft overlay rejected");
+    candidate[6] ^= 0x80u;
+    require(!modes_transport_validate(
+                &policy_cache, candidate, 7, 2000),
+            "DF11 out-of-range overlay rejected");
+    candidate[6] ^= 0x80u;
 
     candidate[6] ^= 1;
 
@@ -723,9 +738,36 @@ int main(void)
     reset_results();
     run_scan(m, 1024, true);
     require(emitted == 1 && recovered == 1 &&
-            s_ctx.stats.reference_preambles >= 1,
+            s_ctx.stats.reference_preambles >= 1 &&
+            s_ctx.stats.reference_valid == 1,
             "Reference preamble recovery");
     require(ticks[0] == 6000480ULL, "Reference preamble timestamp");
+
+    /* Two weak errors in a run of identical bits: one-bit repair cannot
+     * resolve them, but previous-bit slicing can recover the run. */
+    background(m, 1024);
+    inject(m, 80, fixture);
+    inject(m, 320, fixture);
+    unsigned run_bit=0;
+    for (unsigned b=33; b<111; ++b) {
+        unsigned a=(fixture[(b-1u)>>3]>>(7u-((b-1u)&7u)))&1u;
+        unsigned z=(fixture[b>>3]>>(7u-(b&7u)))&1u;
+        unsigned k=(fixture[(b+1u)>>3]>>(7u-((b+1u)&7u)))&1u;
+        if (a==z && z==k) { run_bit=b; break; }
+    }
+    require(run_bit != 0u, "Synthetic repeated-bit run");
+    for (unsigned b=run_bit; b<run_bit+2u; ++b) {
+        unsigned idx=320u+16u+2u*b;
+        bool one=(fixture[b>>3]>>(7u-(b&7u)))&1u;
+        m[idx]=one ? 490 : 510;
+        m[idx+1u]=one ? 510 : 490;
+    }
+    reset_results();
+    run_scan(m, 1024, true);
+    require(emitted==2 && recovered==2 &&
+            s_ctx.stats.weak_recovered==1,
+            "Weak-bit fallback recovers repeated symbols");
+    require(ticks[1]-ticks[0]==1440, "Weak retry timestamp");
 
     puts("Scanner regression: PASS");
 

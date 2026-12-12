@@ -379,3 +379,31 @@ bool demod1090_core_reference_preamble(const uint16_t *m, uint32_t n,
     *level = (uint16_t)mean;
     return true;
 }
+
+/* The original dump1090 slicer uses the previous bit when the two
+ * half-symbol magnitudes differ by less than 256. Scale that threshold
+ * down for weak signals; use only as a CRC-validated fallback. */
+bool demod1090_core_weak_retry(const uint16_t *m, uint32_t n,
+    uint32_t start, unsigned bits, uint16_t level, uint8_t *data)
+{
+    if ((bits != 56u && bits != 112u) || start >= n ||
+        n-start < 16u+bits*2u) return false;
+    uint32_t threshold = level/8u;
+    if (threshold > 256u) threshold = 256u;
+    if (threshold == 0u) return false;
+    const uint16_t *p = m+start+16u;
+    unsigned changes = 0;
+    bool previous = false;
+    memset(data, 0, 14u);
+    for (unsigned b = 0; b < bits; ++b) {
+        uint32_t a=p[2u*b], z=p[2u*b+1u];
+        uint32_t delta=a>z ? a-z : z-a;
+        bool hard=a>z;
+        bool decision=b>=5u && delta<threshold ? previous : hard;
+        if (decision != hard && ++changes > 3u)
+            return false;
+        if (decision) data[b>>3] |= (uint8_t)(1u<<(7u-(b&7u)));
+        previous=decision;
+    }
+    return changes != 0u;
+}

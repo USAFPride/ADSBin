@@ -53,6 +53,9 @@ typedef struct {
     uint64_t phase_recovered;
     uint64_t crc_recovered;
     uint64_t reference_preambles;
+    uint64_t reference_valid;
+    uint64_t weak_recovered;
+    uint64_t df11_overlay;
     uint64_t frames_emitted;
     uint64_t frames_56bit;
     uint64_t frames_112bit;

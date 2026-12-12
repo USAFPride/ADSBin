@@ -108,17 +108,16 @@ static inline bool modes_transport_validate(
     switch (df) {
     case 17:
     case 11: {
-        /*
-         * Conservative DF11 policy: accept zero syndrome only.
-         * Nonzero interrogator overlays are not yet authorized.
-         */
-        if (syndrome != 0)
-            return false;
-
         const uint32_t address =
             ((uint32_t)data[1] << 16) |
             ((uint32_t)data[2] << 8) |
             (uint32_t)data[3];
+
+        /* dump1090 accepts small DF11 interrogator overlays for known
+         * aircraft. Such replies never establish or renew address trust. */
+        if (syndrome != 0u)
+            return df == 11u && syndrome < 80u &&
+                modes_icao_known(cache, address, now_us);
 
         modes_icao_learn(cache, address, now_us);
         return true;

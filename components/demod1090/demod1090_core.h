@@ -45,6 +45,11 @@ bool demod1090_core_phase_retry(const uint16_t *m, uint32_t n,
 bool demod1090_core_reference_preamble(const uint16_t *m, uint32_t n,
     uint32_t start, uint8_t *score, uint16_t *level);
 
+/* Previous-bit assisted slicing, adapted from dump1090.
+ * Return true only if at least one decision differs from hard slicing. */
+bool demod1090_core_weak_retry(const uint16_t *m, uint32_t n,
+    uint32_t start, unsigned bits, uint16_t level, uint8_t *data);
+
 #ifdef __cplusplus
 }
 #endif
