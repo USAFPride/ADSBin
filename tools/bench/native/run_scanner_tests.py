@@ -676,13 +676,31 @@ int main(void)
         uint8_t score, decoded[14];
         require(demod1090_three_preamble(m,1024,80,28,&fit,&score),
                 "Three-tap preamble fit");
+        require(fit.d==100 && fit.a==(int32_t)(90u*a) &&
+                fit.b==(int32_t)(90u*b) && fit.e==(int32_t)(90u*e),
+                "Exact three-tap coefficients");
+        require(demod1090_next_center(m,1024,79,28),
+                "Earlier shoulder defers to physical center");
         require(demod1090_three_slice(m,1024,80,112,&fit,decoded)==112 &&
                 memcmp(decoded,fixture,14)==0,"Three-tap payload recovery");
         reset_results();
         run_scan(m,1024,true);
         require(recovered==1 && emitted==1 && invalid==0,
                 "Three-tap scanner recovery once");
+        printf("Three-tap expected timestamp 6000480, actual %llu\n",
+               (unsigned long long)ticks[0]);
         require(ticks[0]==6000480ULL,"Three-tap sample timestamp");
+        /* Exercise the ambiguous shoulder at an IQ block boundary and
+         * every internal split of the distorted frame. */
+        for (unsigned cut=79;cut<=320;++cut) {
+            demod_stream_t stream={0};
+            reset_results();
+            stream_feed(&stream,m,cut,1,1000000,true);
+            stream_feed(&stream,m+cut,1024-cut,2,1000000+cut,true);
+            require(recovered==1 && emitted==1 && invalid==0 &&
+                    ticks[0]==6000480ULL,
+                    "Three-tap boundary and timestamp");
+        }
     }
     /* A truncated frame must not be read past its logical end. */
     demod1090_phase_fit_t fit={100,180,540,180};

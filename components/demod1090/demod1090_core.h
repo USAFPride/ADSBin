@@ -175,10 +175,28 @@ static inline bool demod1090_three_preamble(
         int32_t delta=pred-p[k];
         err+=(uint32_t)(delta<0?-delta:delta);
     }
-    if (err > (uint32_t)amp*4u) return false;
+    if (err > (uint32_t)amp*2u) return false;
     f->d=v[0]; f->a=v[1]; f->b=v[2]; f->e=v[3];
     *score=(uint8_t)((peak-q)*255u/peak);
     return true;
+}
+
+/* Distinguish a leading shoulder of a three-tap pulse from a true
+ * two-tap split. Do not move pure two-tap frames: their fitted leading
+ * or trailing tap is zero, even when the second sample is stronger.
+ * This only selects the scan position, never synthesizes a clock tick.
+ * A candidate at the next scan position can be deferred to the next
+ * contiguous block if its data window is not complete yet. */
+static inline bool demod1090_next_center(
+    const uint16_t *m, uint32_t n, uint32_t j, uint8_t threshold)
+{
+    if (j >= n || n-j < 17u) return false;
+    if (m[j] >= m[j+1u]) return false;
+    demod1090_phase_fit_t f;
+    uint8_t score;
+    return demod1090_three_preamble(m,n,j+1u,threshold,&f,&score) &&
+        f.a > f.b/8 && f.e > f.b/8 &&
+        f.b >= f.a && f.b >= f.e;
 }
 
 static inline uint32_t demod1090_phase_error(int32_t expected, uint16_t observed)

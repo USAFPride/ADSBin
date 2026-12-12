@@ -379,6 +379,16 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
             continue;
         }
 
+        /* A split-pulse candidate may be the leading shoulder of
+         * a centered three-tap burst one sample later. Defer that
+         * candidate before parity validation (which can learn ICAOs).
+         * Preserve the aligned fast path and pure two-tap timing. */
+        if (!aligned && rate_hz == 2000000u &&
+            demod1090_next_center(m,n,j,s_ctx.preamble_threshold)) {
+            ++j;
+            continue;
+        }
+
         ++local_preambles;
 
         /* Timestamp this frame: block start plus the preamble's sample offset. */
