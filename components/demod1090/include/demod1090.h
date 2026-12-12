@@ -50,6 +50,9 @@ typedef struct {
     uint64_t candidates_unsupported_df;
     uint64_t candidates_crc_failed;
     uint64_t frames_validated;
+    uint64_t phase_recovered;
+    uint64_t crc_recovered;
+    uint64_t reference_preambles;
     uint64_t frames_emitted;
     uint64_t frames_56bit;
     uint64_t frames_112bit;

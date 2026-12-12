@@ -354,3 +354,28 @@ bool demod1090_core_phase_retry(const uint16_t *m, uint32_t n,
             out_data[b>>3] |= (uint8_t)(1u << (7u-(b&7u)));
     return true;
 }
+
+/* Additional preamble shape adapted from antirez/dump1090, commit
+ * efe64db3c6ba1520291331628a33c1e208e851a6; notice above.
+ * Preserve the baseline detector; recognize unequal pulse amplitudes
+ * and spill into samples adjacent to a pulse. */
+bool demod1090_core_reference_preamble(const uint16_t *m, uint32_t n,
+    uint32_t start, uint8_t *score, uint16_t *level)
+{
+    if (start >= n || n-start < 16u) return false;
+    const uint16_t *p = m+start;
+    if (!(p[0]>p[1] && p[1]<p[2] && p[2]>p[3] &&
+          p[3]<p[0] && p[4]<p[0] && p[5]<p[0] &&
+          p[6]<p[0] && p[7]>p[8] && p[8]<p[9] && p[9]>p[6]))
+        return false;
+    uint32_t sum = (uint32_t)p[0]+p[2]+p[7]+p[9];
+    uint32_t high = sum/6u;
+    if (p[4]>=high || p[5]>=high || p[11]>=high ||
+        p[12]>=high || p[13]>=high || p[14]>=high) return false;
+    uint32_t mean = sum/4u;
+    uint32_t quiet = ((uint32_t)p[4]+p[5]+p[11]+p[12]+p[13]+p[14])/6u;
+    if (mean<=quiet) return false;
+    *score = (uint8_t)((mean-quiet)*255u/mean);
+    *level = (uint16_t)mean;
+    return true;
+}

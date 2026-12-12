@@ -340,6 +340,9 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
     uint64_t local_unsupported = 0;
     uint64_t local_crc_failed = 0;
     uint64_t local_validated = 0;
+    uint64_t local_phase_recovered = 0;
+    uint64_t local_crc_recovered = 0;
+    uint64_t local_reference_preambles = 0;
 
     /* Per-bit sample stride in microseconds, used to timestamp each frame at   */
     /* its true preamble position rather than the block start.                  */
@@ -353,6 +356,8 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
 
     /* At most one recovery attempt per 128 input samples. */
     uint32_t phase_budget = n / 128u;
+    uint32_t reference_budget = n / 256u;
+    uint32_t repair_budget = n / 128u;
     uint32_t j = 0;
     while (j < scan_end) {
 
@@ -370,8 +375,16 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
 
         /* Full preamble correlation. On a miss, step one sample and keep hunting.*/
         if (!detect_preamble(m, n, j, &score, &level)) {
-            ++j;
-            continue;
+            /* Cheap local pulse gate before calling the alternate detector. */
+            if (rate_hz != 2000000u || !reference_budget ||
+                m[j+1u] >= m[j+2u] || m[j+2u] <= m[j+3u] ||
+                m[j+7u] <= m[j+8u] || m[j+8u] >= m[j+9u] ||
+                !demod1090_core_reference_preamble(m, n, j, &score, &level)) {
+                ++j;
+                continue;
+            }
+            --reference_budget;
+            ++local_reference_preambles;
         }
 
         /* Threshold the correlation quality against the configured minimum.    */
@@ -429,6 +442,32 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
                     memcpy(data, corrected, retry_len);
                     frame_len = retry_len;
                     valid = true;
+                    ++local_phase_recovered;
+                }
+            }
+        }
+        /* Single-bit repair only for known DF17 aircraft and a weak
+         * symbol at the syndrome-indicated position. Never renew ICAO trust
+         * from repaired data. Do not alter header, address or timestamps. */
+        if (!valid && failure == 3u && rate_hz == 2000000u &&
+            frame_len == 14u && (data[0] >> 3) == 17u && repair_budget) {
+            --repair_budget;
+            uint32_t addr = ((uint32_t)data[1]<<16) |
+                            ((uint32_t)data[2]<<8) | data[3];
+            uint32_t syndrome;
+            if (modes_icao_known(&icao_cache, addr, rx_us) &&
+                adsbin_modes_crc_syndrome(data, 14u, &syndrome)) {
+                int bit = adsbin_modes_crc_repair_position(syndrome);
+                if (bit >= 32) {
+                    const uint16_t *p = m+j+16u+2u*(unsigned)bit;
+                    uint32_t delta = p[0]>p[1] ? p[0]-p[1] : p[1]-p[0];
+                    if (delta*4u <= level) {
+                        uint8_t mask = (uint8_t)(1u<<(7u-((unsigned)bit&7u)));
+                        data[(unsigned)bit>>3] ^= mask;
+                        valid = adsbin_modes_crc_es_valid(data, 14u);
+                        if (valid) ++local_crc_recovered;
+                        else data[(unsigned)bit>>3] ^= mask;
+                    }
                 }
             }
         }
@@ -463,6 +502,9 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
         s_ctx.stats.candidates_unsupported_df += local_unsupported;
         s_ctx.stats.candidates_crc_failed += local_crc_failed;
         s_ctx.stats.frames_validated += local_validated;
+        s_ctx.stats.phase_recovered += local_phase_recovered;
+        s_ctx.stats.crc_recovered += local_crc_recovered;
+        s_ctx.stats.reference_preambles += local_reference_preambles;
         stats_unlock();
     }
     return j;
@@ -604,6 +646,15 @@ static void demod_task(void *arg)
                      (unsigned long long)(s_mag_cyc / s_blocks),
                      (unsigned long long)(s_scan_cyc / s_blocks),
                      (unsigned long long)s_blocks);
+            stats_lock();
+            uint64_t phase_total = s_ctx.stats.phase_recovered;
+            uint64_t crc_total = s_ctx.stats.crc_recovered;
+            uint64_t reference_total = s_ctx.stats.reference_preambles;
+            stats_unlock();
+            ESP_LOGI(TAG, "RECOVERY totals: phase=%llu crc=%llu reference_preambles=%llu",
+                     (unsigned long long)phase_total,
+                     (unsigned long long)crc_total,
+                     (unsigned long long)reference_total);
             s_mag_cyc = s_scan_cyc = s_blocks = 0;
         }
 #endif

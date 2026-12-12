@@ -41,6 +41,10 @@ bool demod1090_core_phase_retry(const uint16_t *m, uint32_t n,
                               uint32_t start, unsigned bits,
                               uint8_t *out_data);
 
+/* Additional dump1090 preamble shape, with quiet-window screening. */
+bool demod1090_core_reference_preamble(const uint16_t *m, uint32_t n,
+    uint32_t start, uint8_t *score, uint16_t *level);
+
 #ifdef __cplusplus
 }
 #endif
