@@ -116,9 +116,9 @@ bool adsbin_modes_crc_es_valid(
     ) && syndrome == 0u;
 }
 
-/* Single-bit syndrome lookup: polynomial 0xFFF409, bits 32..111.
- * Exclude format and address bits; binary search has at most seven steps. */
-static const uint32_t repair_syndromes[80] = {
+/* Immutable single-bit syndrome lookup for long frames, bits 5..111.
+ * Format bits are excluded. Repaired addresses must already be trusted. */
+static const uint32_t repair_syndromes[107] = {
     0x000001u, /* bit 111 */
     0x000002u, /* bit 110 */
     0x000004u, /* bit 109 */
@@ -146,21 +146,29 @@ static const uint32_t repair_syndromes[80] = {
     0x030aceu, /* bit 55 */
     0x038360u, /* bit 81 */
     0x040000u, /* bit 93 */
+    0x049c81u, /* bit 29 */
     0x06159cu, /* bit 54 */
     0x0706c0u, /* bit 80 */
     0x080000u, /* bit 92 */
+    0x093902u, /* bit 28 */
+    0x0b0e2fu, /* bit 10 */
     0x0c2b38u, /* bit 53 */
     0x0dd441u, /* bit 71 */
     0x0e0d80u, /* bit 79 */
     0x100000u, /* bit 91 */
+    0x127204u, /* bit 27 */
     0x15b82du, /* bit 46 */
+    0x161c5eu, /* bit 9 */
     0x185670u, /* bit 52 */
     0x1ba882u, /* bit 70 */
     0x1c1b00u, /* bit 78 */
     0x200000u, /* bit 90 */
+    0x24e408u, /* bit 26 */
     0x2b705au, /* bit 45 */
     0x2bfd53u, /* bit 63 */
+    0x2c38bcu, /* bit 8 */
     0x30ace0u, /* bit 51 */
+    0x341705u, /* bit 17 */
     0x375104u, /* bit 69 */
     0x381323u, /* bit 35 */
     0x383600u, /* bit 77 */
@@ -169,49 +177,68 @@ static const uint32_t repair_syndromes[80] = {
     0x400000u, /* bit 89 */
     0x457c29u, /* bit 66 */
     0x4701e7u, /* bit 38 */
+    0x49c810u, /* bit 25 */
+    0x4e5c9bu, /* bit 22 */
     0x56e0b4u, /* bit 44 */
     0x57faa6u, /* bit 62 */
+    0x587178u, /* bit 7 */
+    0x5f4c21u, /* bit 14 */
     0x6159c0u, /* bit 50 */
+    0x682e0au, /* bit 16 */
     0x6ea208u, /* bit 68 */
     0x702646u, /* bit 34 */
     0x706c00u, /* bit 76 */
+    0x72f8c3u, /* bit 19 */
     0x7a9309u, /* bit 48 */
     0x7c8812u, /* bit 73 */
+    0x7eda22u, /* bit 31 */
     0x800000u, /* bit 88 */
     0x80665fu, /* bit 58 */
+    0x82c48du, /* bit 12 */
     0x8af852u, /* bit 65 */
     0x8e03ceu, /* bit 37 */
     0x91c77fu, /* bit 40 */
+    0x939020u, /* bit 24 */
+    0x9cb936u, /* bit 21 */
+    0x9e31e9u, /* bit 5 */
     0xa01e91u, /* bit 60 */
     0xa476d9u, /* bit 42 */
     0xadc168u, /* bit 43 */
     0xaff54cu, /* bit 61 */
+    0xb0e2f0u, /* bit 6 */
     0xb719bbu, /* bit 41 */
+    0xbe9842u, /* bit 13 */
     0xbfc92bu, /* bit 59 */
     0xc2b380u, /* bit 49 */
+    0xc68665u, /* bit 20 */
+    0xd05c14u, /* bit 15 */
+    0xd8d449u, /* bit 23 */
     0xdc7af7u, /* bit 39 */
     0xdd4410u, /* bit 67 */
     0xe04c8cu, /* bit 33 */
     0xe0d800u, /* bit 75 */
     0xe3f395u, /* bit 36 */
+    0xe5f186u, /* bit 18 */
     0xea04adu, /* bit 64 */
     0xf52612u, /* bit 47 */
     0xf91024u, /* bit 72 */
+    0xfa7d13u, /* bit 11 */
+    0xfdb444u, /* bit 30 */
     0xff38b7u, /* bit 57 */
     0xfff409u, /* bit 87 */
 };
-static const uint8_t repair_positions[80] = {
-    111, 110, 109, 108, 107, 106, 105, 104, 103, 102, 101, 100, 99, 86, 98, 85, 97, 84, 96, 83, 95, 56, 82, 94, 55, 81, 93, 54, 80, 92, 53, 71, 79, 91, 46, 52, 70, 78, 90, 45, 63, 51, 69, 35, 77, 74, 32, 89, 66, 38, 44, 62, 50, 68, 34, 76, 48, 73, 88, 58, 65, 37, 40, 60, 42, 43, 61, 41, 59, 49, 39, 67, 33, 75, 36, 64, 47, 72, 57, 87
+static const uint8_t repair_positions[107] = {
+    111, 110, 109, 108, 107, 106, 105, 104, 103, 102, 101, 100, 99, 86, 98, 85, 97, 84, 96, 83, 95, 56, 82, 94, 55, 81, 93, 29, 54, 80, 92, 28, 10, 53, 71, 79, 91, 27, 46, 9, 52, 70, 78, 90, 26, 45, 63, 8, 51, 17, 69, 35, 77, 74, 32, 89, 66, 38, 25, 22, 44, 62, 7, 14, 50, 16, 68, 34, 76, 19, 48, 73, 31, 88, 58, 12, 65, 37, 40, 24, 21, 5, 60, 42, 43, 61, 6, 41, 13, 59, 49, 20, 15, 23, 39, 67, 33, 75, 36, 18, 64, 47, 72, 11, 30, 57, 87
 };
 
 int adsbin_modes_crc_repair_position(uint32_t syndrome)
 {
-    unsigned lo = 0, hi = 80;
+    unsigned lo = 0, hi = 107;
     while (lo < hi) {
-        unsigned mid = lo + (hi - lo)/2u;
-        if (repair_syndromes[mid] < syndrome) lo = mid + 1u;
+        unsigned mid = lo + (hi-lo)/2u;
+        if (repair_syndromes[mid] < syndrome) lo = mid+1u;
         else hi = mid;
     }
-    return lo < 80u && repair_syndromes[lo] == syndrome
+    return lo < 107u && repair_syndromes[lo] == syndrome
         ? repair_positions[lo] : -1;
 }

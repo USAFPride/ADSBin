@@ -53,6 +53,7 @@ static struct {
         uint64_t reference_valid;
         uint64_t weak_recovered;
         uint64_t df11_overlay;
+        uint64_t validated_df[32];
     } stats;
 } s_ctx = {
     .sample_rate_hz = 2000000,
@@ -705,7 +706,7 @@ int main(void)
            (unsigned long long)sliced_bits);
 
     /* Verify the entire generated syndrome table independently. */
-    for (unsigned bit=32; bit<112; ++bit) {
+    for (unsigned bit=5; bit<112; ++bit) {
         uint8_t altered[14];
         memcpy(altered, fixture, 14);
         altered[bit>>3] ^= (uint8_t)(1u<<(7u-(bit&7u)));
@@ -768,6 +769,22 @@ int main(void)
             s_ctx.stats.weak_recovered==1,
             "Weak-bit fallback recovers repeated symbols");
     require(ticks[1]-ticks[0]==1440, "Weak retry timestamp");
+
+    /* A single weak ICAO bit can be recovered only to a known address. */
+    background(m, 1024);
+    inject(m, 80, fixture);
+    inject(m, 320, fixture);
+    unsigned address_bit = 12u;
+    unsigned address_sample = 320u+16u+2u*address_bit;
+    bool address_one = (fixture[address_bit>>3]>>(7u-(address_bit&7u)))&1u;
+    m[address_sample] = address_one ? 490 : 510;
+    m[address_sample+1u] = address_one ? 510 : 490;
+    reset_results();
+    run_scan(m, 1024, true);
+    require(emitted==2 && recovered==2 && s_ctx.stats.crc_recovered==1,
+            "Weak ICAO bit recovery");
+    require(s_ctx.stats.validated_df[17]==2, "DF17 count");
+    require(ticks[1]-ticks[0]==1440, "Address repair timestamp");
 
     puts("Scanner regression: PASS");
 

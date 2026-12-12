@@ -101,6 +101,7 @@ static demod1090_ctx_t s_ctx;
 
 #if DEMOD1090_PROFILE
 #include "esp_cpu.h"   /* esp_cpu_get_cycle_count() */
+#include "esp_timer.h"
 #endif
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -346,6 +347,7 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
     uint64_t local_reference_valid = 0;
     uint64_t local_weak_recovered = 0;
     uint64_t local_df11_overlay = 0;
+    uint32_t local_df[32] = {0};
 
     /* Per-bit sample stride in microseconds, used to timestamp each frame at   */
     /* its true preamble position rather than the block start.                  */
@@ -373,17 +375,18 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
          * Necessary condition of the 2 MS/s detector.
          * Never reject a candidate based on block-average power.
          */
-        if (rate_hz == 2000000u && m[j] <= m[j + 1u]) {
+        if (rate_hz == 2000000u &&
+            (m[j] <= m[j+1u] || m[j+1u] >= m[j+2u] ||
+             m[j+2u] <= m[j+3u] || m[j+7u] <= m[j+8u] ||
+             m[j+8u] >= m[j+9u])) {
             ++j;
             continue;
         }
 
         /* Full preamble correlation. On a miss, step one sample and keep hunting.*/
         if (!detect_preamble(m, n, j, &score, &level)) {
-            /* Cheap local pulse gate before calling the alternate detector. */
+            /* Both detectors share the pulse gate above. */
             if (rate_hz != 2000000u || !reference_budget ||
-                m[j+1u] >= m[j+2u] || m[j+2u] <= m[j+3u] ||
-                m[j+7u] <= m[j+8u] || m[j+8u] >= m[j+9u] ||
                 !demod1090_core_reference_preamble(m, n, j, &score, &level)) {
                 ++j;
                 continue;
@@ -402,12 +405,16 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
         ++local_preambles;
 
         /* Timestamp this frame: block start plus the preamble's sample offset. */
-        const int64_t rx_us = block_t_us + (int64_t)((double)j * us_per_sample + 0.5);
+        const int64_t rx_us = block_t_us + (rate_hz == 2000000u
+            ? (int64_t)((j+1u)/2u)
+            : (int64_t)((double)j * us_per_sample + 0.5));
         /* 12 MHz Beast time from preamble sample number (not USB callback).
          * Split division before multiplication to avoid long-uptime overflow. */
         const uint64_t sample = first_pair + j;
-        uint64_t beast_ticks = ((sample / rate_hz) * 12000000ULL +
-            ((sample % rate_hz) * 12000000ULL) / rate_hz) & 0xFFFFFFFFFFFFULL;
+        uint64_t beast_ticks = (rate_hz == 2000000u
+            ? sample * 6ULL
+            : (sample / rate_hz) * 12000000ULL +
+              ((sample % rate_hz) * 12000000ULL) / rate_hz) & 0xFFFFFFFFFFFFULL;
         bool clock_valid = sample_clock_valid;
 #if defined(CONFIG_ADSBIN_MLAT_CALIBRATE_THROUGHPUT)
         /* Rate snapshot is from the exact IQ block used for decoding.
@@ -452,25 +459,25 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
                 }
             }
         }
-        /* Single-bit repair only for known DF17 aircraft and a weak
-         * symbol at the syndrome-indicated position. Never renew ICAO trust
-         * from repaired data. Do not alter header, address or timestamps. */
+        /* Single-bit repair for DF17, including a damaged ICAO address.
+         * Require a weak symbol and an independently known repaired address.
+         * No DF correction, cache learning or timestamp changes. */
         if (!valid && failure == 3u && rate_hz == 2000000u &&
             frame_len == 14u && (data[0] >> 3) == 17u && repair_budget) {
             --repair_budget;
-            uint32_t addr = ((uint32_t)data[1]<<16) |
-                            ((uint32_t)data[2]<<8) | data[3];
             uint32_t syndrome;
-            if (modes_icao_known(&icao_cache, addr, rx_us) &&
-                adsbin_modes_crc_syndrome(data, 14u, &syndrome)) {
+            if (adsbin_modes_crc_syndrome(data, 14u, &syndrome)) {
                 int bit = adsbin_modes_crc_repair_position(syndrome);
-                if (bit >= 32) {
+                if (bit >= 5) {
                     const uint16_t *p = m+j+16u+2u*(unsigned)bit;
                     uint32_t delta = p[0]>p[1] ? p[0]-p[1] : p[1]-p[0];
                     if (delta*4u <= level) {
                         uint8_t mask = (uint8_t)(1u<<(7u-((unsigned)bit&7u)));
                         data[(unsigned)bit>>3] ^= mask;
-                        valid = adsbin_modes_crc_es_valid(data, 14u);
+                        uint32_t repaired_addr = ((uint32_t)data[1]<<16) |
+                            ((uint32_t)data[2]<<8) | data[3];
+                        valid = modes_icao_known(&icao_cache, repaired_addr, rx_us) &&
+                                adsbin_modes_crc_es_valid(data, 14u);
                         if (valid) ++local_crc_recovered;
                         else data[(unsigned)bit>>3] ^= mask;
                     }
@@ -503,6 +510,7 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
         }
 
         ++local_validated;
+        ++local_df[data[0] >> 3];
         if (reference_hit) ++local_reference_valid;
         if ((data[0] >> 3) == 11u) {
             uint32_t syndrome;
@@ -537,6 +545,8 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
         s_ctx.stats.reference_valid += local_reference_valid;
         s_ctx.stats.weak_recovered += local_weak_recovered;
         s_ctx.stats.df11_overlay += local_df11_overlay;
+        for (unsigned df=0; df<32u; ++df)
+            s_ctx.stats.validated_df[df] += local_df[df];
         stats_unlock();
     }
     return j;
@@ -685,6 +695,8 @@ static void demod_task(void *arg)
             uint64_t reference_valid = s_ctx.stats.reference_valid;
             uint64_t weak_total = s_ctx.stats.weak_recovered;
             uint64_t overlay_total = s_ctx.stats.df11_overlay;
+            uint64_t df_totals[32];
+            memcpy(df_totals, s_ctx.stats.validated_df, sizeof(df_totals));
             stats_unlock();
             ESP_LOGI(TAG, "RECOVERY totals: phase=%llu crc=%llu reference_preambles=%llu",
                      (unsigned long long)phase_total,
@@ -694,6 +706,24 @@ static void demod_task(void *arg)
                      (unsigned long long)reference_valid,
                      (unsigned long long)weak_total,
                      (unsigned long long)overlay_total);
+            static int64_t previous_us;
+            static uint64_t previous_df[32];
+            int64_t now_us = esp_timer_get_time();
+            if (previous_us && now_us > previous_us) {
+                double seconds = (now_us-previous_us)/1000000.0;
+                double rates[32];
+                double total_rate = 0;
+                for (unsigned df=0; df<32u; ++df) {
+                    rates[df] = df_totals[df] >= previous_df[df]
+                        ? (df_totals[df]-previous_df[df])/seconds : 0.0;
+                    total_rate += rates[df];
+                }
+                ESP_LOGI(TAG, "DF rates: elapsed=%.3fs total=%.2f DF0=%.2f DF4=%.2f DF5=%.2f DF11=%.2f DF16=%.2f DF17=%.2f DF18=%.2f DF20=%.2f DF21=%.2f",
+                    seconds,total_rate,rates[0],rates[4],rates[5],rates[11],
+                    rates[16],rates[17],rates[18],rates[20],rates[21]);
+            }
+            previous_us = now_us;
+            memcpy(previous_df, df_totals, sizeof(previous_df));
             s_mag_cyc = s_scan_cyc = s_blocks = 0;
         }
 #endif
