@@ -368,7 +368,13 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
             split = demod1090_split_preamble(m, n, j,
                 s_ctx.preamble_threshold, &a, &b, &noise, &split_score);
         }
-        if (!aligned && !split) {
+        demod1090_phase_fit_t fit = {0};
+        uint8_t three_score = 0;
+        bool three = false;
+        if (!aligned && !split && rate_hz == 2000000u)
+            three = demod1090_three_preamble(m, n, j,
+                s_ctx.preamble_threshold, &fit, &three_score);
+        if (!aligned && !split && !three) {
             ++j;
             continue;
         }
@@ -441,6 +447,35 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
                     uint32_t peak = (uint32_t)noise + (a > b ? a : b);
                     level = (uint16_t)(peak > 65535u ? 65535u : peak);
                 } else if (!aligned) {
+                    rejection = 3;
+                }
+            }
+        }
+        /* Three-tap recovery is the final, direct-parity-only path.
+         * Same start index as the aligned and split paths; no extra
+         * timestamp hypotheses or post-frame lookahead. */
+        if (!valid && rate_hz == 2000000u) {
+            if (aligned || split)
+                three = demod1090_three_preamble(m, n, j,
+                    s_ctx.preamble_threshold, &fit, &three_score);
+            if (three) {
+                got = demod1090_three_slice(m, n, j, MODES_LONG_BITS, &fit, data);
+                uint8_t df = got == MODES_LONG_BITS ? data[0] >> 3 : 255u;
+                if (df == 17u || df == 18u) {
+                    valid = modes_transport_validate(&icao_cache, data, 14u, rx_us);
+                    if (valid) frame_len = 14u;
+                }
+                if (!valid &&
+                    demod1090_three_slice(m, n, j, MODES_SHORT_BITS, &fit, data)
+                        == MODES_SHORT_BITS && (data[0] >> 3) == 11u) {
+                    valid = modes_transport_validate(&icao_cache, data, 7u, rx_us);
+                    if (valid) frame_len = 7u;
+                }
+                if (valid) {
+                    score = three_score;
+                    int32_t peak = fit.d + fit.b;
+                    level = (uint16_t)(peak > 65535 ? 65535 : peak);
+                } else if (!aligned && !split) {
                     rejection = 3;
                 }
             }

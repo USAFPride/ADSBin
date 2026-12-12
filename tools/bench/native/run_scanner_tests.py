@@ -659,6 +659,37 @@ int main(void)
         require(ticks[0] == 6000480ULL, "Split-pulse sample timestamp");
     }
     puts("Split-pulse regression: PASS");
+
+    /* Symmetric and asymmetric three-tap distortion. Verify the actual
+     * fitter/slicer independently, then the end-to-end scanner. */
+    for (unsigned variant=0; variant<3; ++variant) {
+        uint16_t ideal[1024];
+        background(ideal,1024);
+        inject(ideal,80,fixture);
+        unsigned a=variant==0?2u:variant==1?4u:1u;
+        unsigned e=variant==0?2u:variant==1?1u:4u;
+        unsigned b=10u-a-e;
+        background(m,1024);
+        for (unsigned k=1;k<1023;++k)
+            m[k]=(uint16_t)((a*ideal[k+1]+b*ideal[k]+e*ideal[k-1])/10u);
+        demod1090_phase_fit_t fit;
+        uint8_t score, decoded[14];
+        require(demod1090_three_preamble(m,1024,80,28,&fit,&score),
+                "Three-tap preamble fit");
+        require(demod1090_three_slice(m,1024,80,112,&fit,decoded)==112 &&
+                memcmp(decoded,fixture,14)==0,"Three-tap payload recovery");
+        reset_results();
+        run_scan(m,1024,true);
+        require(recovered==1 && emitted==1 && invalid==0,
+                "Three-tap scanner recovery once");
+        require(ticks[0]==6000480ULL,"Three-tap sample timestamp");
+    }
+    /* A truncated frame must not be read past its logical end. */
+    demod1090_phase_fit_t fit={100,180,540,180};
+    uint8_t decoded[14];
+    require(demod1090_three_slice(m,319,80,112,&fit,decoded)==0,
+            "Three-tap truncated frame rejected");
+    puts("Three-tap regression: PASS");
     puts("Scanner regression: PASS");
 
     return 0;
