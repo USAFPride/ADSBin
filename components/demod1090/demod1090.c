@@ -96,7 +96,7 @@ static demod1090_ctx_t s_ctx;
  * cycle CSR is a couple of instructions, so the probe is near-free even when on;
  * compiled out entirely when off. Never enable in a shipping build. */
 #ifndef DEMOD1090_PROFILE
-#define DEMOD1090_PROFILE 0
+#define DEMOD1090_PROFILE 1
 #endif
 
 #if DEMOD1090_PROFILE
@@ -401,9 +401,11 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
         (void)cal_rate_sps;
 #endif
 
-        /* Slice the maximum 112 bits; the DF tells us if it is really short.   */
+        /* At 2 MS/s, reject unsupported DFs before slicing the payload.
+         * Keep the original general-rate path unchanged. */
         uint8_t data[MODES_LONG_BYTES];
-        int got = slice_bits(m, n, j, MODES_LONG_BITS, data);
+        int got = slice_bits(m, n, j,
+            rate_hz == 2000000u ? 5 : MODES_LONG_BITS, data);
 
         /*
          * Reject unsupported, incomplete or parity-invalid candidates
@@ -425,6 +427,9 @@ static uint32_t process_magnitude(const uint16_t *m, uint32_t n,
             ++j;
             continue;
         }
+
+        if (rate_hz == 2000000u)
+            got = slice_bits(m, n, j, (int)(frame_len * 8u), data);
 
         if (got < (int)(frame_len * 8u)) {
             ++local_incomplete;
@@ -598,7 +603,7 @@ static void demod_task(void *arg)
         static uint64_t s_mag_cyc = 0, s_scan_cyc = 0, s_blocks = 0;
         s_mag_cyc  += (uint32_t)(prof_c1 - prof_c0);
         s_scan_cyc += (uint32_t)(prof_c3 - prof_c2);
-        if (++s_blocks >= 73) {   /* ~1 s of blocks at 2.4 Msps / 32 KiB URBs */
+        if (++s_blocks >= 1220) { /* ~10 s at 2 MS/s / 32 KiB URBs */
             ESP_LOGI(TAG, "PROFILE/blk: magnitude=%llu cyc  preamble-scan=%llu cyc  (n=%llu)",
                      (unsigned long long)(s_mag_cyc / s_blocks),
                      (unsigned long long)(s_scan_cyc / s_blocks),

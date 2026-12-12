@@ -58,6 +58,7 @@ static const uint8_t fixture[14] = {
     FIXTURE_BYTES
 };
 
+static uint64_t sliced_bits;
 static unsigned emitted;
 static unsigned invalid;
 static unsigned recovered;
@@ -85,6 +86,7 @@ static int slice_bits(
     const uint16_t *m, uint32_t n,
     uint32_t start, int bits, uint8_t *data)
 {
+    sliced_bits += (unsigned)bits;
     return demod1090_core_slice_bits(
         s_ctx.sample_rate_hz,
         s_ctx.fp_samples_per_us,
@@ -120,6 +122,7 @@ static void emit_frame(
 
 static void reset_results(void)
 {
+    sliced_bits = 0;
     emitted = 0;
     invalid = 0;
     recovered = 0;
@@ -644,6 +647,26 @@ int main(void)
             "Weak-frame timestamp integrity");
 
     puts("Continuous stream regression: PASS");
+
+    /* Unsupported DF 31 must cost only the five-bit header slice.
+     * Measure requested bits rather than host wall-clock time. */
+    background(m, 1024);
+    uint8_t unsupported[14];
+    memcpy(unsupported, fixture, 14);
+    unsupported[0] |= 0xF8u;
+    inject(m, 80, unsupported);
+    reset_results();
+    run_scan(m, 1024, true);
+    require(emitted == 0 &&
+            s_ctx.stats.candidates_unsupported_df >= 1,
+            "Early unsupported DF rejection");
+    require(sliced_bits <=
+            5u*s_ctx.stats.preambles_detected+
+            112u*(s_ctx.stats.preambles_detected-
+                  s_ctx.stats.candidates_unsupported_df),
+            "Bounded unsupported DF slice work");
+    printf("Unsupported DF workload: %llu requested bits\n",
+           (unsigned long long)sliced_bits);
 
     puts("Scanner regression: PASS");
 
