@@ -27,6 +27,7 @@ PREFIX = r"""
 
 #include "demod1090_core.h"
 #include "modes_crc.h"
+#include "modes_validation.h"
 
 #define MODES_SHORT_BITS 56
 #define MODES_LONG_BITS 112
@@ -59,6 +60,8 @@ static const uint8_t fixture[14] = {
 static unsigned emitted;
 static unsigned invalid;
 static unsigned recovered;
+static unsigned last_length;
+static uint8_t last_frame[14];
 static uint64_t ticks[1024];
 static bool clocks[1024];
 static int64_t receive_times[1024];
@@ -99,6 +102,8 @@ static void emit_frame(
     if (emitted >= 1024u)
         exit(2);
 
+    last_length = (unsigned)len_bytes;
+    memcpy(last_frame, data, (size_t)len_bytes);
     ticks[emitted] = beast_ticks;
     clocks[emitted] = clock_valid;
     receive_times[emitted] = rx_time_us;
@@ -253,7 +258,7 @@ int main(void)
     /* Unsupported frame with a genuine preamble. */
     uint8_t unsupported[14];
     memcpy(unsupported, fixture, 14);
-    unsupported[0] = 4u << 3;
+    unsupported[0] = 6u << 3;
 
     background(m, 1024);
     inject(m, 80, unsupported);
@@ -329,6 +334,151 @@ int main(void)
 
     require(timestamps_ok,
             "All 100 corpus timestamps");
+
+
+    /*
+     * Validate the policy independently using a fresh cache.
+     * Parity construction uses the shared syndrome primitive;
+     * independent polynomial CRC tests are run separately.
+     */
+    static modes_icao_cache_t policy_cache;
+    const uint32_t address = 0xABC123u;
+
+    uint8_t candidate[14] = {0};
+    uint32_t residue;
+
+    const uint8_t ap_formats[] = {0, 4, 5, 16, 20, 21};
+
+    require(!modes_icao_known(&policy_cache, address, 1000),
+            "Empty ICAO cache");
+
+    for (unsigned i = 0; i < sizeof(ap_formats); i++) {
+        memset(candidate, 0, sizeof(candidate));
+
+        candidate[0] = ap_formats[i] << 3;
+        candidate[1] = 0x12;
+        candidate[2] = 0x34;
+
+        unsigned len = modes_transport_length(ap_formats[i]);
+
+        require(adsbin_modes_crc_syndrome(
+                    candidate, len, &residue),
+                "AP syndrome calculation");
+
+        residue ^= address;
+
+        candidate[len-3] = (uint8_t)(residue >> 16);
+        candidate[len-2] = (uint8_t)(residue >> 8);
+        candidate[len-1] = (uint8_t)residue;
+
+        require(!modes_transport_validate(
+                    &policy_cache, candidate, len, 1000),
+                "Unknown AP address rejected");
+
+        require(modes_transport_validate(
+                    &policy_cache, fixture, 14, 1000),
+                "DF17 establishes ICAO trust");
+
+        require(modes_transport_validate(
+                    &policy_cache, candidate, len, 2000),
+                "Known AP address accepted");
+
+        require(!modes_transport_validate(
+                    &policy_cache, candidate, len,
+                    1000 + MODES_ICAO_TTL_US),
+                "Expired AP address rejected");
+
+        require(!modes_transport_validate(
+                    &policy_cache, candidate, len, 999),
+                "Backward time rejected");
+
+        candidate[2] ^= 1;
+
+        require(!modes_transport_validate(
+                    &policy_cache, candidate, len, 2000),
+                "Corrupted AP frame rejected");
+
+        memset(&policy_cache, 0, sizeof(policy_cache));
+    }
+
+    /* Conservative DF11 direct-parity acceptance. */
+    memset(candidate, 0, sizeof(candidate));
+
+    candidate[0] = 11u << 3;
+    candidate[1] = 0xAB;
+    candidate[2] = 0xC1;
+    candidate[3] = 0x23;
+
+    require(adsbin_modes_crc_syndrome(candidate, 7, &residue),
+            "DF11 parity generation");
+
+    candidate[4] = (uint8_t)(residue >> 16);
+    candidate[5] = (uint8_t)(residue >> 8);
+    candidate[6] = (uint8_t)residue;
+
+    require(modes_transport_validate(
+                &policy_cache, candidate, 7, 1000),
+            "DF11 zero syndrome accepted");
+
+    require(modes_icao_known(&policy_cache, address, 1000),
+            "DF11 establishes ICAO trust");
+
+    candidate[6] ^= 1;
+
+    require(!modes_transport_validate(
+                &policy_cache, candidate, 7, 1000),
+            "DF11 nonzero overlay rejected");
+
+    candidate[6] ^= 1;
+
+    /* Exercise a real short-frame scanner emission. */
+    background(m, 1024);
+    inject(m, 80, candidate);
+
+    reset_results();
+    run_scan(m, 1024, true);
+
+    require(emitted == 1 && last_length == 7,
+            "DF11 short frame emitted");
+
+    require(memcmp(last_frame, candidate, 7) == 0,
+            "Short-frame payload integrity");
+
+    require(ticks[0] == 6000480ULL,
+            "Short-frame timestamp integrity");
+
+    /* Exercise a short DF4 address-parity frame. */
+    memset(candidate, 0, sizeof(candidate));
+
+    candidate[0] = 4u << 3;
+    candidate[1] = 0x12;
+    candidate[2] = 0x34;
+
+    require(adsbin_modes_crc_syndrome(candidate, 7, &residue),
+            "DF4 parity generation");
+
+    residue ^= address;
+
+    candidate[4] = (uint8_t)(residue >> 16);
+    candidate[5] = (uint8_t)(residue >> 8);
+    candidate[6] = (uint8_t)residue;
+
+    background(m, 1024);
+    inject(m, 80, candidate);
+
+    reset_results();
+    run_scan(m, 1024, true);
+
+    require(emitted == 1 && last_length == 7,
+            "Known-address DF4 emitted");
+
+    require(memcmp(last_frame, candidate, 7) == 0,
+            "DF4 payload integrity");
+
+    require(ticks[0] == 6000480ULL,
+            "DF4 timestamp integrity");
+
+    puts("Additional Mode S validation: PASS");
 
     puts("Scanner regression: PASS");
 

@@ -67,6 +67,7 @@
 #include "demod1090_internal.h"
 #include "demod1090_core.h"
 #include "modes_crc.h"
+#include "modes_validation.h"
 #include "adsbin_types.h"
 #include "adsbin_err.h"
 
@@ -327,6 +328,7 @@ static void process_magnitude(const uint16_t *m, uint32_t n,
     }
 
     /* Local counters batched so we touch the mutex once per block, not per hit.*/
+    static modes_icao_cache_t icao_cache;
     uint64_t local_preambles = 0;
     uint64_t local_incomplete = 0;
     uint64_t local_unsupported = 0;
@@ -430,10 +432,8 @@ static void process_magnitude(const uint16_t *m, uint32_t n,
          * Reject unsupported, incomplete or parity-invalid candidates
          * without skipping potentially valid preambles behind them.
          *
-         * Only long DF17/18 frames are authorized at this stage.
-         * Additional Mode S formats require DF-specific validation.
+         * Supported Mode S formats require DF-specific validation.
          */
-        /* A candidate must contain its complete DF field. */
         if (got < 5) {
             ++local_incomplete;
             ++j;
@@ -441,22 +441,22 @@ static void process_magnitude(const uint16_t *m, uint32_t n,
         }
 
         const uint8_t df = data[0] >> 3;
+        const unsigned frame_len = modes_transport_length(df);
 
-        /* Only DF17/18 are enabled in this implementation. */
-        if (df != 17u && df != 18u) {
+        if (frame_len == 0u) {
             ++local_unsupported;
             ++j;
             continue;
         }
 
-        if (got < MODES_LONG_BITS) {
+        if (got < (int)(frame_len * 8u)) {
             ++local_incomplete;
             ++j;
             continue;
         }
 
-        if (!adsbin_modes_crc_es_valid(
-                data, MODES_LONG_BYTES)) {
+        if (!modes_transport_validate(
+                &icao_cache, data, frame_len, rx_us)) {
             ++local_crc_failed;
             ++j;
             continue;
@@ -464,14 +464,17 @@ static void process_magnitude(const uint16_t *m, uint32_t n,
 
         ++local_validated;
 
-        emit_frame(data, MODES_LONG_BYTES, score, level,
+        emit_frame(data, (int)frame_len, score, level,
                    rx_us, beast_ticks, clock_valid);
 
         /*
          * Advance exactly past a validated frame at 2 MS/s.
          * Retain the conservative geometry for other sample rates.
          */
-        j += (rate_hz == 2000000u) ? 240u : full_span;
+        j += (rate_hz == 2000000u)
+            ? (16u + frame_len * 16u)
+            : (frame_len == MODES_SHORT_BYTES
+                ? short_span : full_span);
     }
 
     /* Fold the per-block preamble tally into the shared stats once.            */

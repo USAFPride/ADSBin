@@ -241,6 +241,13 @@ static void decode_task(void *arg)
         remote_beast_offer(&frame);
 #endif
 
+        /* Surveillance frames are forwarded to Beast above.
+         * The local aircraft decoder handles extended squitters.
+         */
+        if (frame.df != 17u && frame.df != 18u) {
+            continue;
+        }
+
         // Snapshot receiver_ref fresh for this frame so local CPR follows live config.
         const receiver_ref_t *ref = receiver_ref_snapshot(&own);
 
