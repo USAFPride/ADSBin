@@ -651,20 +651,20 @@ int main(void)
     /* Unsupported DF 31 must cost only the five-bit header slice.
      * Measure requested bits rather than host wall-clock time. */
     background(m, 1024);
-    uint8_t unsupported[14];
-    memcpy(unsupported, fixture, 14);
-    unsupported[0] |= 0xF8u;
-    inject(m, 80, unsupported);
+    uint8_t unsupported_workload[14];
+    memcpy(unsupported_workload, fixture, 14);
+    unsupported_workload[0] |= 0xF8u;
+    inject(m, 80, unsupported_workload);
     reset_results();
     run_scan(m, 1024, true);
     require(emitted == 0 &&
             s_ctx.stats.candidates_unsupported_df >= 1,
-            "Early unsupported DF rejection");
+            "Early unsupported_workload DF rejection");
     require(sliced_bits <=
             5u*s_ctx.stats.preambles_detected+
             112u*(s_ctx.stats.preambles_detected-
                   s_ctx.stats.candidates_unsupported_df),
-            "Bounded unsupported DF slice work");
+            "Bounded unsupported_workload DF slice work");
     printf("Unsupported DF workload: %llu requested bits\n",
            (unsigned long long)sliced_bits);
 
