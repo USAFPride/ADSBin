@@ -327,6 +327,9 @@ typedef struct {
     uint32_t         block_seq;          /**< Monotonic iq_block_t.seq counter.  */
     uint64_t         mlat_sample_index;  /**< IQ pairs consumed from USB stream.  */
     bool             mlat_clock_invalid; /**< Latches after USB stream disruption. */
+    bool             gap_pending;   /**< Cleared only after successful delivery. */
+    bool             have_i;        /**< One byte held across short transfers. */
+    uint8_t          pending_i;
     /* Experimental USB-throughput-calibrated clock. Single USB task owns state. */
     uint64_t         mlat_cal_anchor_sample;
     uint64_t         mlat_cal_anchor_ticks;

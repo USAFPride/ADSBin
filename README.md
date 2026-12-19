@@ -156,6 +156,10 @@ remote Wi-Fi, cJSON and WireGuard.
 
 The initial dependency resolution requires network access.
 
+### Version 1.0 installation and recovery
+
+See the [software candidate](docs/V1_READINESS.md) and [single-receiver maintenance plan](docs/HARDWARE_VALIDATION.md). The standard flash utilities below are unsuitable for this production window. Verify the active application, installed bootloader, partition layout and complete rollback image before considering an application-only replacement. Preserve configuration and both processors. Stop on storage errors. A factory reset destroys credentials and cannot roll back an application.
+
 ### Standard build
 
 Open an ESP-IDF terminal in the repository root.

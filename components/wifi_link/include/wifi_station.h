@@ -50,5 +50,7 @@ typedef struct {
 } wifi_station_provision_t;
 esp_err_t wifi_station_scan_request(void);
 void wifi_station_scan_snapshot(wifi_station_scan_t *out);
+/* Authenticated configuration handler only. Always supply a complete pair. */
+esp_err_t wifi_station_save_pair(const char *ssid,const char *password);
 esp_err_t wifi_station_provision(const char *ssid,const char *password);
 void wifi_station_provision_snapshot(wifi_station_provision_t *out);

@@ -123,26 +123,33 @@ is incorporated into a distributed firmware image.
 The original license texts collected from the installed
 components are stored in `licenses/`.
 
-### Distribution review status
+### RC2 distribution notices
 
-The managed-component inventory identified MIT, BSD-family
-and Apache-2.0 root or declared licenses. This does not
-constitute complete legal or distribution clearance.
+Ship LICENSE.md, this ledger, the entire licenses directory and the release lock with the firmware. The [release inventory](licenses/release/INVENTORY.md) lists the installed license files, their byte digests and the archives in all six application and bootloader maps. RC2 builds use ESP-IDF v6.0.3 and the Espressif RISC-V GCC 15.2.0 toolchain esp-15.2.0_20251204. Preserve license terms independently of the project license.
 
-Before releasing firmware binaries:
+- The installed SDK root license is Apache-2.0. Include the original FreeRTOS, HTTP parser, Argtable3, linenoise and lwIP notices. Retain the embedded attributions, SD/MMC ISC notices, Linaro UBSan terms, TLSF and network-interface BSD terms and the FreeBSD and Apache terms for ESP libc. SPDX-terms.txt supplies supplemental terms for SPDX-tagged sources. The other source excerpts are in embedded-attributions.txt.
+- Mbed TLS and TF-PSA-Crypto offer a choice. Use Apache-2.0 for the dual-licensed files here and retain the full installed texts. The linker inventory showed no PQCP ML-DSA implementation, test framework or C# utility in these images.
+- All three applications extract libgcc, picolibc libc and libstdc++ members. The bootloaders extract libgcc and picolibc libc. Keep GCC GPLv3 and the GCC Runtime Library Exception 3.1 together. Confirm eligible compilation and covered runtime units before distribution. Keep both installed sets of picolibc and Newlib notices because SDK and compiler copies differ. The bundled picolibc GPL2 text is retained for completeness. Its presence alone does not identify a linked GPL-only object.
+- Installed standalone NOTICE files found under Bluetooth and OpenThread belong to components absent from these maps. None was found in the linked SDK component directories or toolchain license tree. Keep source notices regardless. The compiler executables, SDK, C6 image and ROM are outside this firmware package.
+- Scope is archive extraction with source mapping, including members potentially discarded by the linker. Further review of header-only material, runtime exception applicability, binary redistribution and project license compatibility remains a release gate. No legal clearance or current advisory assessment is implied.
 
-1. Review the complete nested license texts.
-2. Determine which dependencies and bundled code are linked
-   into each distributed firmware profile.
-3. Collect applicable ESP-IDF, toolchain runtime and other
-   third-party copyright, license and NOTICE requirements.
-4. Preserve notices for all distributed upstream code.
-5. Review any firmware blobs and separately licensed assets.
-6. Include applicable notices with the released binaries.
+### Release dependency lock
 
-ADSBin's project license is unchanged. It does not replace
-or impose new restrictions on independently licensed
-third-party components.
+Track the solver output as exact bytes. The original SHA-256 is d085294bc295e4a437da2810a2f3678adbe07670578fc70f35804b8a47e9e473. Do not hand-edit component hashes. USB ^1.0.0 admits later 1.x releases when the lock is missing. Before changing the solver inputs, regenerate and review a new lock in a separate authorized workflow. Update the independent checksum gate only after review and repeat all profile checks.
+
+| Package | Version | Component Manager hash |
+|---|---|---|
+| esphome/libsodium | 1.10021.12 | 39bee6f58d2d7fb8f2d30e04133afe60d0b642792196d36cde3a6dd07738fb08 |
+| esphome/wireguard | 0.4.8 | 61a9bf2cd1c61c13acafe2f31ae48f17d692dccd4d4e2b8fc86ff2e1774eb6b4 |
+| espressif/cjson | 1.7.19~2 | e788323270d90738662d66fffa910bfe1fba019bba087f01557e70c40485b469 |
+| espressif/eppp_link | 1.1.6 | c1369b37f2b0b427b198ae14e07e7547d3da92b95fe4dc7f949e5de560b35f21 |
+| espressif/esp_hosted | 2.13.1 | 0dbfbec0c1cbb1bb854b16aa66457bb6b70debf677903134c769ef5874669803 |
+| espressif/esp_serial_slave_link | 1.1.2 | ac1776806de0a6e371c84e87898bb983e19ce62aa7f1e2e5c4a3b0234a575d2c |
+| espressif/esp_wifi_remote | 1.6.5 | faa185898a843b9d7d0456e4094a3b5f1491a48ddd57ce0e5179e13ac6243f2c |
+| espressif/usb | 1.6.1 | 5bcbf1bde509faef0750bbae5595b38e91cbbbd9aa0e3d308be64f9279b78aa0 |
+| espressif/wifi_remote_over_eppp | 0.3.3 | 1fd6968af20f0b19e421f6b519b0a8caf81d689afc3783b564c28559e45f66ef |
+
+IDF 6.0.3 uses the SDK source and has no registry component hash. The solver manifest hash is 8aa904ae47dbdd1241b3f696273b416f33eb442b5e0de60c1a2e90c1e8e4043a. The registry version fields, manifest hash and component hashes above are copied directly from the recovered lock.
 
 ## PR 31 profile inventory
 
@@ -154,6 +161,21 @@ The local ESP-IDF 6.0.3 inventory contains nine managed packages. The 13 install
 | VPN and maintenance | LAN set plus ESPHome WireGuard and libsodium |
 
 The resolver also brings in EPPP Link, ESP Serial Slave Link and Wi-Fi Remote over EPPP. They did not contribute application archive members in the reviewed maps. Keep their notices and upstream dependency declarations. `tools/validation/check_build.py` checks the GNU linker archive inventory in each profile. Archive extraction can include discarded sections and does not inventory ROM, the bootloader or every toolchain library. The distribution review above remains necessary.
+
+## Version 1.0 offline reference audit
+
+
+External only, no source or executable distributed. antirez/dump1090 master
+efe64db3c6ba1520291331628a33c1e208e851a6 has a BSD two-condition notice
+in dump1090.c and a BSD three-condition root LICENSE. Retain both for any
+future redistribution review. Its Makefile uses pkg-config, librtlsdr,
+pthread, libm and bundled anet. The temporary Windows replay retains the
+file notice, uses UCRT64 GCC, pthread, math and Windows process APIs and
+omits device and network I/O. No comparator implementation enters firmware.
+Adafruit was absent from the reference directory. No revision, implementation
+license, dependencies or native rate can be attributed to that missing copy.
+
+The profile archive checks repeated successfully with the existing managed set. No new firmware dependencies. Keep nested notices and distribution review open. No current vulnerability feeds were queried.
 
 ## How to add an entry
 1. Add the dependency's full license file under `licenses/<name>-LICENSE.txt`.

@@ -77,3 +77,7 @@ Definitions:
 **Testing**: Build on Windows in ESP-IDF v6.0.3 on a clean copy of this diagnostic branch, check `CONFIG_ADSBIN_MLAT_EXPERIMENTAL` and `CONFIG_ADSBIN_MLAT_CALIBRATE_THROUGHPUT` explicitly, flash on COM5 without erasing NVS, and collect 2 minutes of `usb_pipeline`, `usb_cbtime`, `usb_perf`, `rf_diag` counters. The firmware adds no changes to the SDR sample rate, URB count, stream callbacks, time conversion, or MLAT enablement settings. An ESP reboot/flash interrupts experimental feeding; do not interrupt a valuable ongoing measurement.
 
 **Limits**: These counters can locate host-side delays or underutilization but cannot, by themselves, prove whether the RTL2832U lost IQ samples internally. No instrumented build has yet been compiled/flashed/tested on the board.
+
+## Version 1.0 decision
+
+The USB change preserves split pairs and invalidates carry on each unknown gap. Do not sort, retime or synthesize elapsed samples. At 2 MS/s each pair represents 0.5 microseconds or six 12 MHz ticks. Compare modulo 2^48 and separate invalid or disabled zero stamps, wrap, reconnects and acquisition resets. No reproducible recurring reversal was established. A feedback transport failure leaves state unknown independently of aircraft count. Check the single-board procedure in [hardware validation](HARDWARE_VALIDATION.md).

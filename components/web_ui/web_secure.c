@@ -142,6 +142,12 @@ static esp_err_t save(httpd_req_t *r){
     /* Reject duplicate keys: avoid validation/lookup vs write divergence. */
     for(const cJSON *v=root->child;v;v=v->next)for(const cJSON *q=v->next;q;q=q->next)
         if(!strcmp(v->string,q->string)){clear_config_json(root);return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Duplicate field");}
+    const cJSON *ssid=cJSON_GetObjectItemCaseSensitive(root,"wifi_ssid");
+    const cJSON *password=cJSON_GetObjectItemCaseSensitive(root,"wifi_pass");
+    if((ssid || password) && (!ssid || !password || !ssid->valuestring[0])) {
+        clear_config_json(root);
+        return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"Supply a complete Wi-Fi pair");
+    }
     const cJSON *beast_enable=cJSON_GetObjectItemCaseSensitive(root,"beast_enabled");
     if(cJSON_IsString(beast_enable) && !strcmp(beast_enable->valuestring,"1") && !remote_beast_destination_configured()) {
         clear_config_json(root);
@@ -151,7 +157,8 @@ static esp_err_t save(httpd_req_t *r){
     esp_err_t err=nvs_open("web_cfg",NVS_READWRITE,&n);
     if(err==ESP_OK){
         for(const cJSON *item=root->child;item;item=item->next){
-            if(!strcmp(item->string,"wifi_pass") || !strcmp(item->string,"wg_private") || !strcmp(item->string,"wg_psk") || !strcmp(item->string,"mlat_fb_token"))
+            if(item==ssid || item==password) continue;
+            if(!strcmp(item->string,"wg_private") || !strcmp(item->string,"wg_psk") || !strcmp(item->string,"mlat_fb_token"))
                 err=device_security_set_secret(item->string,item->valuestring);
             else err=nvs_set_str(n,item->string,item->valuestring);
             if(err!=ESP_OK)break;
@@ -159,6 +166,8 @@ static esp_err_t save(httpd_req_t *r){
         if(err==ESP_OK)err=nvs_commit(n);
         nvs_close(n);
     }
+    if(err==ESP_OK && ssid)
+        err=wifi_station_save_pair(ssid->valuestring,password->valuestring);
     clear_config_json(root);
     if(err!=ESP_OK)return httpd_resp_send_err(r,HTTPD_500_INTERNAL_SERVER_ERROR,"NVS commit failed");
     remote_beast_reload_policy();

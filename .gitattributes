@@ -4,3 +4,12 @@
 # Preserve original license and attribution file bytes.
 /LICENSE.md -text -filter -ident
 /licenses/*.txt -text -filter -ident
+
+# Embedded verbatim by ESP-IDF. Keep the same bytes on Windows and Linux.
+/components/web_ui/index.html text eol=lf
+
+# Preserve the solver output exactly across platforms.
+/dependencies.lock -text -filter -ident whitespace=cr-at-eol
+
+# Upstream redistribution texts have their own encodings and formatting.
+/licenses/release/*.txt -text -filter -ident -diff

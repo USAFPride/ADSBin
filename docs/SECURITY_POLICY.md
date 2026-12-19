@@ -34,3 +34,17 @@ The worker retains one bounded password copy only through verification and wipes
 The [December reliability results](PRODUCTION_ACCEPTANCE.md#pr-31-extended-reliability-acceptance) confirm isolated verification under live load. Login timing does not justify lowering the production work factor. Review of source and synthetic failures does not establish resistance to physical access or replace penetration testing.
 
 Configuration and Wi-Fi startup return NVS initialization failures without erasing the partition. Distinguish the explicit physical factory reset from legacy migration. With no configured account, the existing migration logically clears the old plaintext bench namespace when it opens successfully. Logical deletion cannot sanitize flash. Keep test credentials disposable.
+
+## Incomplete storage and recovery
+
+Never generate a replacement vault key for an existing account. Reject wrong record sizes, unreadable metadata and secret records without an owner before first-claim cleanup. The account and secret formats, physical access assumptions and password work factor stay unchanged. An unavailable station secret cannot select open authentication. An authenticated empty value still can. Snapshot errors stop a save, and failed persistence attempts restoration. Two namespaces cannot provide a single atomic power-loss transaction.
+
+If storage is inconsistent, preserve it and stop provisioning. Record only sanitized status and seek a separately approved recovery plan. Never use physical reset as rollback. Missing or malformed MLAT status remains unknown. Continue to restrict management access and protect serial logs and rollback files.
+
+## Station save recovery
+
+Use a complete pair for authenticated configuration updates. Partial SSID-only or password-only changes are rejected. For an open network use explicit selection and the normal provisioning endpoint. Existing valid records need no migration.
+
+The empty SSID is a durable disabled state. Never connect using a secret alone or infer an open network from a read error. The password must commit before publication. The authenticated password can be empty. A failed publish can leave a fully saved new pair. Hide the SSID again before rolling the secret back. If restoring the password fails, leave the SSID hidden. On a pending NVS removal require reboot and inspection before retry. Do not attempt further writes in the ambiguous generation.
+
+After interruption verify actual station status locally. A saved password indicator alone is insufficient. If the SSID is empty, use protected AP management for a separately authorized complete reprovisioning. Do not erase NVS, print secrets or assume application rollback also restores configuration. No paired storage protocol can detect an already inconsistent legacy pair without independent evidence.

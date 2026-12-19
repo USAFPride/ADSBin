@@ -1,6 +1,10 @@
 # Performance baseline
 
-Status as of 2026-12-12: provisional, not final release acceptance. Replace the baseline designation with the exact merged and hardware-tested SHA after PR #31 acceptance.
+Use PR #31 merge 8f4dd2c as software control. The older captures below are historical. See [candidate measurements](V1_READINESS.md).
+
+The early simulated copy removal saved 5.8% in one host sweep. The implemented direct-write path subsequently increased median CPU seconds from 4.921875 to 5.320312 over six paired passes (+8.10%). Reject it. Keep the original conversion, carry movement, scanner and 2 MS/s rate. No target savings claimed.
+
+A host fixture split 32,768 continuous bytes at every interior position. PR #31 failed all 16,384 odd splits. The candidate failed zero of 32,767. This measures correctness under forced boundaries. Actual transfer incidence and callback cost need hardware evidence.
 
 | Evidence | d7bace2 | 15f8c0e |
 |---|---:|---:|

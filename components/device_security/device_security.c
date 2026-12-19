@@ -100,21 +100,44 @@ static esp_err_t account_read(account_t *a) {
     if(e==ESP_OK && size!=sizeof(*a)) e=ESP_ERR_INVALID_SIZE;
     return e;
 }
+static const char *const secret_keys[] = {
+    "wifi_pass", "wg_private", "wg_psk", "mlat_fb_token"
+};
+
+/* An unreadable or incomplete vault is not a fresh installation. */
+static esp_err_t load_vault(nvs_handle_t n) {
+    size_t size=0;
+    esp_err_t e=nvs_get_blob(n,"account",NULL,&size);
+    if(e!=ESP_OK && e!=ESP_ERR_NVS_NOT_FOUND) return e;
+    const bool has_account=e==ESP_OK;
+    if(has_account && size!=sizeof(account_t)) return ESP_ERR_INVALID_SIZE;
+    if(!has_account) {
+        for(size_t i=0;i<sizeof(secret_keys)/sizeof(secret_keys[0]);++i) {
+            e=nvs_get_blob(n,secret_keys[i],NULL,&size);
+            if(e==ESP_OK) return ESP_ERR_INVALID_STATE;
+            if(e!=ESP_ERR_NVS_NOT_FOUND) return e;
+        }
+    }
+    size=sizeof(vault_key);
+    e=nvs_get_blob(n,"test_key",vault_key,&size);
+    if(e==ESP_ERR_NVS_NOT_FOUND) {
+        if(has_account) return ESP_ERR_INVALID_STATE;
+        esp_fill_random(vault_key,sizeof(vault_key));
+        e=nvs_set_blob(n,"test_key",vault_key,sizeof(vault_key));
+        if(e==ESP_OK) e=nvs_commit(n);
+    } else if(e==ESP_OK && size!=sizeof(vault_key)) return ESP_ERR_INVALID_SIZE;
+    return e;
+}
+
 esp_err_t device_security_init(void) {
     if(ready) return ESP_OK;
     if(psa_crypto_init()!=PSA_SUCCESS) return ESP_FAIL;
-    lock=xSemaphoreCreateMutex();
+    if(!lock) lock=xSemaphoreCreateMutex();
     if(!lock) return ESP_ERR_NO_MEM;
     nvs_handle_t n;
     esp_err_t e=nvs_open(VAULT_NS,NVS_READWRITE,&n);
     if(e!=ESP_OK) return e;
-    size_t len=sizeof(vault_key);
-    e=nvs_get_blob(n,"test_key",vault_key,&len);
-    if(e==ESP_ERR_NVS_NOT_FOUND) {
-        esp_fill_random(vault_key,sizeof(vault_key));
-        e=nvs_set_blob(n,"test_key",vault_key,sizeof(vault_key));
-        if(e==ESP_OK) e=nvs_commit(n);
-    } else if(e==ESP_OK && len!=sizeof(vault_key)) e=ESP_ERR_INVALID_SIZE;
+    e=load_vault(n);
     nvs_close(n);
     if(e!=ESP_OK) { wipe(vault_key,sizeof(vault_key)); return e; }
     account_t a={0};
@@ -124,7 +147,9 @@ esp_err_t device_security_init(void) {
     configured=e==ESP_OK;
     /* Explicitly discard legacy plaintext bench settings on first upgrade.
      * NVS logical deletion is not a physical erase; use test credentials. */
-    if(!configured && nvs_open("web_cfg",NVS_READWRITE,&n)==ESP_OK) {
+    if(!configured) {
+        e=nvs_open("web_cfg",NVS_READWRITE,&n);
+        if(e!=ESP_OK) { wipe(vault_key,sizeof(vault_key)); return e; }
         e=nvs_erase_all(n);
         if(e==ESP_OK) e=nvs_commit(n);
         nvs_close(n);
@@ -232,7 +257,10 @@ esp_err_t device_security_setup_ap_code(char *out,size_t size) {
     return e;
 }
 static bool secret_name(const char *name) {
-    return name && (!strcmp(name,"wifi_pass") || !strcmp(name,"wg_private") || !strcmp(name,"wg_psk") || !strcmp(name,"mlat_fb_token"));
+    if(!name) return false;
+    for(size_t i=0;i<sizeof(secret_keys)/sizeof(secret_keys[0]);++i)
+        if(!strcmp(name,secret_keys[i])) return true;
+    return false;
 }
 esp_err_t device_security_get_secret(const char *name,char *out,size_t size) {
     if(!out || !size || !name) return ESP_ERR_INVALID_ARG;

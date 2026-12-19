@@ -1078,8 +1078,15 @@ static void mlat_cal_update(usb_rtlsdr_dev_t *d, int64_t now)
 }
 #endif
 
+static void mark_stream_gap(usb_rtlsdr_dev_t *d)
+{
+    d->mlat_clock_invalid = true;
+    d->gap_pending = true;
+    d->have_i = false;
+}
+
 static bool push_iq_block(usb_rtlsdr_dev_t *d, const uint8_t *src, uint32_t n_bytes,
-                          int64_t t_cap, uint64_t sample_index)
+                          int64_t t_cap, uint64_t sample_index, bool prepend_i)
 {
     /* The ring slot must hold the header plus the payload contiguously so the
      * consumer can read both from one item. */
@@ -1102,6 +1109,7 @@ static bool push_iq_block(usb_rtlsdr_dev_t *d, const uint8_t *src, uint32_t n_by
     blk->t_capture_us = t_cap;
     blk->sample_index = sample_index;
     blk->sample_clock_valid = !d->mlat_clock_invalid;
+    blk->stream_gap = d->gap_pending;
     blk->cal_beast_ticks = 0;
     blk->cal_rate_sps = 0;
 #if defined(CONFIG_ADSBIN_MLAT_CALIBRATE_THROUGHPUT)
@@ -1115,10 +1123,16 @@ static bool push_iq_block(usb_rtlsdr_dev_t *d, const uint8_t *src, uint32_t n_by
 
     /* Copy the raw IQ in right after the header (this is the borrowed buffer the
      * consumer reads, valid until it returns the item). */
-    memcpy((void *)blk->samples, src, n_bytes);
+    uint8_t *dst = (uint8_t *)blk->samples;
+    if (prepend_i) {
+        *dst++ = d->pending_i;
+        --n_bytes;
+    }
+    memcpy(dst, src, n_bytes);
 
     /* Commit — now visible to xRingbufferReceive on the demod side. */
     xRingbufferSendComplete(d->iq_ring, slot);
+    d->gap_pending = false;
     return true;
 }
 
@@ -1141,8 +1155,12 @@ static void bulk_in_cb(usb_transfer_t *xfer)
 
     /* If we are tearing down (global) or this device stopped streaming, stop
      * re-arming. task_run is process-global; want_stream is per-device. */
-    if (!s_ctx.task_run || !d->want_stream || d->pipe_canceling) {
-        d->mlat_clock_invalid = true;
+    if (!s_ctx.task_run || !d->want_stream || d->pipe_canceling ||
+        d->do_restream || d->do_recover) {
+        /* A second URB may already be queued behind a failed completion.
+         * Retire it without delivering or rearming until the FIFO is reset. */
+        if (xfer->status == USB_TRANSFER_STATUS_NO_DEVICE) d->do_recover = true;
+        mark_stream_gap(d);
         d->urbs_inflight--;
         return;
     }
@@ -1165,24 +1183,33 @@ static void bulk_in_cb(usb_transfer_t *xfer)
 #if defined(CONFIG_ADSBIN_MLAT_CALIBRATE_THROUGHPUT)
         mlat_cal_update(d, now);
 #endif
-        while (off + 1 < len) {                       /* need at least one pair. */
-            uint32_t chunk = block_bytes;
-            if (off + chunk > len) {
-                chunk = len - off;
-                chunk &= ~1u;                         /* keep whole IQ pairs.    */
-                if (chunk == 0) break;
-            }
-            /* Advance by received IQ pairs, independently of USB callback jitter.
-             * Advance even when the demod ring is full: SDR time keeps running. */
+        /* A short transfer can split an IQ pair. Keep only the unpaired
+         * byte, never a DMA pointer. Consume both bytes even on overflow. */
+        if (len > RTLSDR_URB_SIZE || len > (uint32_t)xfer->num_bytes) {
+            mark_stream_gap(d);
+            --d->urbs_inflight;
+            d->do_restream = true;
+            return;
+        }
+        const uint32_t first_i = (unsigned)d->have_i;
+        uint32_t remaining = (len + first_i) & ~1u;
+        while (remaining) {
+            const uint32_t chunk = remaining < block_bytes ? remaining : block_bytes;
             const uint64_t first_pair = d->mlat_sample_index;
             d->mlat_sample_index += chunk / 2u;
-            if (push_iq_block(d, data + off, chunk, now, first_pair)) {
+            if (push_iq_block(d, data + off, chunk, now, first_pair, d->have_i)) {
                 delivered_here++;
                 bytes_here += chunk;
             } else {
                 dropped_here++;
             }
-            off += chunk;
+            off += chunk - (unsigned)d->have_i;
+            d->have_i = false;
+            remaining -= chunk;
+        }
+        if (off < len) {
+            d->pending_i = data[off];
+            d->have_i = true;
         }
 
         /* Inspect one out of every 64 USB transfers for non-flatline I/Q data.
@@ -1195,7 +1222,7 @@ static void bulk_in_cb(usb_transfer_t *xfer)
         const bool sample_prestats = (d == &s_ctx.dev[0]) &&
                                      ((s_diag_urb_counter & 15u) == 0u);
         if (sample_iq) {
-            for (uint32_t k = 0; k + 1 < len; k += 32u) {
+            for (uint32_t k = first_i; k + 1 < len; k += 32u) {
                 const uint8_t i = data[k], q = data[k + 1];
                 if (i < min_i) min_i = i;
                 if (i > max_i) max_i = i;
@@ -1277,7 +1304,7 @@ static void bulk_in_cb(usb_transfer_t *xfer)
     }
 
     case USB_TRANSFER_STATUS_NO_DEVICE:
-        d->mlat_clock_invalid = true;
+        mark_stream_gap(d);
         /* Dongle yanked — let the client DEV_GONE path handle teardown; stop
          * re-arming this URB. */
         d->urbs_inflight--;
@@ -1285,7 +1312,7 @@ static void bulk_in_cb(usb_transfer_t *xfer)
         return;
 
     case USB_TRANSFER_STATUS_STALL:
-        d->mlat_clock_invalid = true;
+        mark_stream_gap(d);
         /* Endpoint stalled — the device is STILL PRESENT, the bulk pipe just
          * halted. Ask the housekeeping task for a LIGHT restream (clear the halt +
          * re-submit URBs in place) rather than a full close-and-re-enumerate: a
@@ -1303,16 +1330,15 @@ static void bulk_in_cb(usb_transfer_t *xfer)
         return;
 
     case USB_TRANSFER_STATUS_CANCELED:
-        d->mlat_clock_invalid = true;
-        /* We cancelled it during stop()/teardown. Just retire it. */
-        d->urbs_inflight--;
-        return;
-
     default:
-        /* Unknown number of samples lost: fail closed for the rest of this boot. */
-        d->mlat_clock_invalid = true;
-        /* Transient error (timeout/overflow/error) — re-arm and keep going. */
-        break;
+        /* Intentional cancellations were handled above. HCD reports zero
+         * bytes for a failed URB even when earlier packets may have run.
+         * Only a new FIFO epoch can establish the next I byte. */
+        mark_stream_gap(d);
+        --d->urbs_inflight;
+        d->do_restream = true;
+        if (s_ctx.task) xTaskNotify(s_ctx.task, 0, eNoAction);
+        return;
     }
 
     /* Re-arm this URB to keep the bulk pipe saturated. If the resubmit fails the
@@ -1355,7 +1381,7 @@ static void bulk_in_cb(usb_transfer_t *xfer)
         }
     }
     if (err != ESP_OK) {
-        d->mlat_clock_invalid = true;
+        mark_stream_gap(d);
         lock();
         d->stats.urb_submit_failures++;
         unlock();
@@ -1452,6 +1478,8 @@ static esp_err_t submit_urbs(usb_rtlsdr_dev_t *d)
 /** @brief Cancel all of the device's in-flight URBs and wait for them to retire.*/
 static void cancel_urbs(usb_rtlsdr_dev_t *d)
 {
+    /* Also covers a silent stall with no callback left to flag the gap. */
+    mark_stream_gap(d);
     d->pipe_canceling = true;
     /* Halting the endpoint cancels outstanding transfers; their callbacks fire
      * with STATUS_CANCELLED and decrement urbs_inflight. Keyed off THIS device's
@@ -1758,7 +1786,7 @@ static esp_err_t start_streaming_locked(usb_rtlsdr_dev_t *d)
         err = alloc_urbs(d);
         if (err != ESP_OK) { ESP_LOGE(TAG, "stream[%d] FAIL @alloc_urbs: %s", d->index, esp_err_to_name(err)); free_urbs(d); return err; }
     }
-    d->block_seq = 0;
+    /* block_seq remains monotonic across restarts, including rollover. */
     d->want_stream = true;
     err = submit_urbs(d);
     if (err != ESP_OK) {
@@ -1781,7 +1809,7 @@ static void stop_streaming_locked(usb_rtlsdr_dev_t *d)
         return;
     }
     d->want_stream = false;
-    d->mlat_clock_invalid = true; /* An SDR restart breaks sample continuity. */
+    mark_stream_gap(d); /* An SDR restart breaks sample continuity. */
     d->do_restream = false;   /* a stop supersedes any pending light-restream */
     cancel_urbs(d);
     d->state = (d->dev) ? USB_RTLSDR_STATE_OPEN_IDLE
@@ -1928,7 +1956,7 @@ static void task_do_recovery(void)
          * single in-flight URB, otherwise dropped urbs_inflight to 0 permanently
          * (BLK stuck at 0). Only attempt it while we still hold the device and
          * streaming is intended; otherwise fall through to the full path. */
-        if (d->do_restream) {
+        if (d->do_restream && !d->do_recover) {
             d->do_restream = false;
             if (d->dev && d->bulk_ep && d->want_stream &&
                 d->state == USB_RTLSDR_STATE_STREAMING) {
@@ -2207,6 +2235,17 @@ static void seed_device_defaults(usb_rtlsdr_dev_t *d, int index)
     d->state  = USB_RTLSDR_STATE_UNINIT;
 }
 
+/* Bound both the callback stride and the no-split ring allocation on P4. */
+static bool iq_ring_size(size_t pairs, size_t blocks, size_t *bytes)
+{
+    const size_t overhead = sizeof(iq_block_t) + 12u; /* item header and alignment */
+    if (!pairs || !blocks || pairs > (UINT32_MAX - overhead) / 2u) return false;
+    const size_t per_item = overhead + pairs * 2u;
+    if (blocks > UINT32_MAX / per_item) return false;
+    *bytes = blocks * per_item;
+    return true;
+}
+
 esp_err_t usb_rtlsdr_init(const usb_rtlsdr_config_t *cfg)
 {
     if (s_ctx.inited) {
@@ -2225,6 +2264,10 @@ esp_err_t usb_rtlsdr_init(const usb_rtlsdr_config_t *cfg)
                                                                 : ADSBIN_CORE_DSP;
     s_ctx.auto_recover         = (cfg) ? cfg->auto_recover : true;
 
+    size_t ring_bytes;
+    if (!iq_ring_size(s_ctx.block_size_pairs, s_ctx.ring_capacity_blocks, &ring_bytes))
+        return ESP_ERR_INVALID_ARG;
+
     /* Initialize the receiver slot's stream configuration. */
     for (int i = 0; i < (int)RTLSDR_MAX_DEVICES; i++) {
         seed_device_defaults(&s_ctx.dev[i], i);
@@ -2241,9 +2284,6 @@ esp_err_t usb_rtlsdr_init(const usb_rtlsdr_config_t *cfg)
 
     /* Allocate the owned IQ no-split ring, including item headers and alignment. */
     {
-        const size_t item_payload = sizeof(iq_block_t) + s_ctx.block_size_pairs * 2u;
-        const size_t per_item     = item_payload + 8u + 4u;   /* hdr + alignment.*/
-        const size_t ring_bytes   = per_item * s_ctx.ring_capacity_blocks;
         for (int i = 0; i < (int)RTLSDR_MAX_DEVICES; i++) {
             s_ctx.dev[i].iq_ring = xRingbufferCreate(ring_bytes, RINGBUF_TYPE_NOSPLIT);
             if (!s_ctx.dev[i].iq_ring) {

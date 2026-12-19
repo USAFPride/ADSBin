@@ -1,12 +1,10 @@
 # Development roadmap
 
-## Current release gate
+## Version 1.0
 
-PR [#31](https://github.com/USAFPride/ADSBin/pull/31) passed the extended reliability gate on the tested maintenance image. See the [December reliability results](PRODUCTION_ACCEPTANCE.md#pr-31-extended-reliability-acceptance) for scope and outstanding checklist evidence. Keep review, CI and merge separate. Record the merged SHA before establishing the next baseline.
+PR #31 merged at 8f4dd2c41138be0b854e318ff25fb570bdefaa43. Use this control for [offline regression](BENCHMARK_RESULTS.md). The [release checklist](V1_READINESS.md) requires independent review, CI and separate acceptance on the single receiver. USB boundaries and credential recovery take priority over sensitivity changes.
 
-Defer MLAT timestamp ordering and a separate DietPi feedback investigation. Leave C6 firmware and SDIO follow-up, HTTPS, hardware-backed credential protection and ForeFlight/GDL90 outside this change.
-
-## Advanced demodulation: one coordinated PR after approval and merge
+## Closed advanced demodulation research
 
 | Priority | Work | Evidence required |
 |---|---|---|
@@ -18,10 +16,8 @@ Defer MLAT timestamp ordering and a separate DietPi feedback investigation. Leav
 | 6 | Investigate 2.4 MS/s | USB/DSP throughput, sustained timing and MLAT integrity |
 | 7 | Multi-phase bit slicing | Phase sweep, recovery gain, physical timestamp preservation |
 
-Use antirez/dump1090 as permissive lineage and comparator; Adafruit and readsb as research/benchmark references subject to provenance review. No incompatible code incorporation. Develop all seven together, but isolate switches and ablation tests so poor approaches can be disabled independently. Compare combined implementation against untouched baseline. Preserve 2 MS/s fallback; 2.4 MS/s is not mandatory. Do not confuse a host benchmark with P4 cycle results.
+The table records the original research questions. Keep the replay tools, aggregate evidence and separate research archives. Close the implementation track. Reject adaptive detection and direct write. Defer confidence, three-tap, Viterbi, multi-phase, readsb and 2.4 MS/s. The best unconfirmed gain was one event in 9,932.
 
-Proposed branch: feature/advanced-demodulation, created from merged main only. Keep benchmark scripts and results in the same PR; store private IQ captures outside Git. Minimize hardware flash cycles by batching host validation. No arbitrary numerical improvement claims before controlled measurements.
+Reopening requires new evidence. Require 100% control retention and no additional incorrect or duplicate events. A decoder efficiency proposal needs at least 5% repeatable processing savings on target. Additional complexity needs independently supported reception gains of at least 5% for at most 5% added cost. Preserve timing and queue behavior.
 
-## Acceptance
-
-Demonstrate increased validated recovery on representative paired recordings without measurable false-positive regression, sustainable processing under high traffic/noise, no normal-operation USB/DSP/Beast drops, stable memory, unchanged timestamp integrity and MLAT behavior, and no provisioning/VPN/UI regression. Keep only changes that meet the criteria. See [benchmark protocol](BENCHMARK_RESULTS.md) and [hardware gates](HARDWARE_VALIDATION.md).
+Keep timestamp ordering under observation. External feedback investigation and any C6 change require separate authorization. Defer HTTPS, hardware-backed storage, ForeFlight/GDL90, UAT and GPS/ownship. No new OTA design is planned.

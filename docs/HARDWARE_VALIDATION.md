@@ -1,32 +1,66 @@
 # Hardware validation and local build
 
-Use an activated ESP-IDF 6.0.3 PowerShell environment on the development machine. Check branch and SHA first. Use a dedicated test receiver; don't interrupt production. CI builds all three profiles with clean configurations; existing local sdkconfig values may override defaults.
+There is one production receiver on COM5. No device action is authorized by this document. Even opening a serial monitor can reset the board. Prior experiment commands and generic flash targets are excluded.
 
-```powershell
-git status --short
-git log -1 --oneline
-$Build = "build-validation-maint"
-$Config = "sdkconfig.validation.maint"
-$Defaults = "sdkconfig.defaults;tools/validation/sdkconfig.p4-v3.defaults;tools/validation/sdkconfig.vpn.defaults;tools/validation/sdkconfig.maintenance.defaults"
-idf.py -B $Build -D "SDKCONFIG=$Config" -D "SDKCONFIG_DEFAULTS=$Defaults" -D IDF_TARGET=esp32p4 reconfigure
-if ($LASTEXITCODE -ne 0) { throw "Reconfigure failed" }
-idf.py -B $Build -D "SDKCONFIG=$Config" -D "SDKCONFIG_DEFAULTS=$Defaults" -D IDF_TARGET=esp32p4 build
-if ($LASTEXITCODE -ne 0) { throw "Build failed" }
-python tools/validation/check_build.py maintenance $Config $Build
-if ($LASTEXITCODE -ne 0) { throw "Validation failed" }
-```
+For the preserved installation candidate use the [phased ISE runbook](RC2_WINDOW.md). Its offline checks bind the original RC2 bytes to the original rollback archive. The snippets below document the earlier build context. Never substitute fresh output for the approved hashes.
 
-After operator authorization only, substitute the verified serial port for COM5 if needed. Application-only flash is suitable only for a compatible existing bootloader and partition layout. Do not erase flash or change C6 firmware.
+## RC2 scope and additional stop conditions
 
-```powershell
-idf.py -B $Build -D "SDKCONFIG=$Config" -p COM5 app-flash
-if ($LASTEXITCODE -ne 0) { throw "Flash failed" }
-$env:PYTHONIOENCODING = "utf-8"
-$env:PYTHONUTF8 = "1"
-idf.py -B $Build -D "SDKCONFIG=$Config" -p COM5 monitor
-```
+Use only the verified 1.0-rc2-maintenance application in kat-local/hardening2 for a future approved comparison. RC1 and research images are excluded. The rollback target remains the verified running image. Preserve its configuration. Software gates and archive checks cannot identify the installed application.
 
-Serial monitor may reset the device; record startup SHA and keep private logs outside Git. Stop monitor with Ctrl+]. For automated tests follow [.github/workflows/remote-build.yml](../.github/workflows/remote-build.yml): Python unittest discovery and native CRC, demod, scanner, position, Beast and replay self-tests. Run all LAN/VPN/maintenance builds, not just local maintenance.
+- Before any change confirm normal association and protected management access. Never trigger real partial NVS writes, intentionally interrupt power, reprovision the production receiver or erase credentials as part of acceptance. Use the offline storage fixture for these cases.
+- During a separately authorized USB recovery trial verify a single bounded recovery after an induced interruption, normal sample throughput after restart, valid I/Q orientation with known evidence, no cross-gap frame or stale timestamp, no continuing restream loop and no new sustained drops. Successful short transfers alone must not trigger restreams. Check clock validity separately from decoder recovery. Unknown loss keeps sample timing invalid for that boot. Allow for a separately approved normal restart before expecting valid timestamps again.
+- If an interruption cannot be produced safely or byte phase cannot be independently established, record it as unverified. Do not infer phase from transfer length or a quiet sky. Stop on lost connectivity, an unexpected empty station, failed RF recovery or unexplained timing changes. Follow the rollback gates below. Application restoration does not reverse NVS changes.
+
+## Offline PowerShell ISE preparation
+
+Use an activated ESP-IDF 6.0.3 environment with the existing offline components and a fresh workspace at the candidate root. Skip the build loop for already preserved images. Never reuse an output directory.
+
+~~~powershell
+$ErrorActionPreference = "Stop"
+$env:IDF_COMPONENT_OFFLINE = "1"
+$env:IDF_CCACHE_ENABLE = "0"
+$env:CCACHE_DISABLE = "1"
+foreach ($mode in "lan","vpn","maintenance") {
+    powershell.exe -NoProfile -File ./tools/validation/build_hardening.ps1 $mode
+    if ($LASTEXITCODE -ne 0) { throw "Build or validation failed for $mode" }
+}
+~~~
+
+For this package use the preserved files from the isolated workspace. The following checks use only local files.
+
+~~~powershell
+$archive = (Resolve-Path ../reliability31-maintenance).Path
+python tools/validation/verify_rollback.py $archive
+if ($LASTEXITCODE -ne 0) { throw "Missing verified recovery archive" }
+$build = "build-validation-v1-maintenance"
+python tools/validation/check_build.py maintenance "$build.config" $build
+if ($LASTEXITCODE -ne 0) { throw "Profile mismatch" }
+if ((Get-FileHash "$build/adsbin.bin").Hash -ne "2fe3ca43a64437dcd39f10fae6c88846da139ef42c0c8932b1c4b01dfc6209a3") { throw "Wrong application" }
+if ((Get-FileHash "$build/adsbin.elf").Hash -ne "b475017ee3976b18dbad3bfd102ed07530264946921606177a8c49c5075622ae") { throw "Wrong ELF" }
+~~~
+
+Rebuilds can have different metadata. Review any new pair separately. Use the [recorded hashes](V1_READINESS.md) for this batch only.
+
+## Single-receiver gates
+
+1. Before scheduling, obtain review and CI, stable power, a tested local recovery connection plan, private space for two slot copies, a downtime limit and a named rollback operator. Preserve the original archive independently. Stop unless available time includes recovery. Never change C6, bootloader, table, OTA selection, NVS, PHY data, the other application, security settings or eFuses.
+2. A separate read-only hardware authorization must cover COM5 resets and downtime. Confirm the board, revision, boot mode, flash security and normal boot identity. Record the exact active offset from an unambiguous normal boot, expected prior version ba05628-dirty and ELF prefix 8b500dbfe194. Do not infer the active slot from the build default. Stop if encrypted, restricted, unstable, unfamiliar or ambiguous.
+3. During that approved inspection retain private, exact readbacks. Save boot.bin from 0x2000 for 23936 bytes, table.bin from 0x8000 for 3072 bytes and ota.bin from 0xf000 for 8192 bytes. Read only the confirmed active application twice, 0x300000 bytes each, as slot1.bin and slot2.bin. Return to normal operation while awaiting decisions. These are requirements for a separately reviewed hardware procedure. No serial commands are included.
+4. With those files available, run this offline gate. It checks settled OTA records and CRC, matching bootloader and table, two identical slot reads, archived application and erased tail. Blank OTA records can be valid on some systems but do not meet this conservative evidence gate. Stop on mismatch, including a newer running image. Preserve the complete slot and its hash in two protected locations.
+
+~~~powershell
+$vault = (Resolve-Path (Read-Host "Private readback directory")).Path
+$offset = (Read-Host "Observed boot offset").Trim()
+if ($offset -notin "0x20000","0x320000") { throw "Unverified slot" }
+python tools/validation/verify_rollback.py $archive $vault $offset
+if ($LASTEXITCODE -ne 0) { throw "Stop before any write" }
+Get-FileHash "$vault/slot1.bin","$vault/slot2.bin","$vault/ota.bin"
+~~~
+
+5. Require explicit approval for both the candidate write and immediate rollback. Reconfirm identity, hashes, unchanged OTA and offset immediately beforehand. Confirm IDF, chip revision, image format and size compatibility with the verified installed loader. Keep generated loaders out of the procedure. Only one candidate application write in the confirmed active slot is proposed. Never cycle LAN, VPN or research builds. An interrupted in-place update can leave no bootable selected application. Require a verified way to re-enter local download mode without a running application. Verify written bytes, normal boot offset, version, ELF, configuration, service recovery and unchanged OTA metadata before continuing.
+6. Stop and recover on interruption, mismatch, boot loop, missing credentials, security failure, forwarding failure, recurring timing errors, unexpected drops, unstable memory or thermal trouble. Use only the authorized complete saved slot at the original verified offset, including restoration of any longer candidate tail. Verify full-slot SHA-256 against the saved copy, table and OTA hashes, boot identity, credentials and service status. Never repeatedly retry or erase storage. If any prerequisite changes, stop for a separate recovery decision. Without explicit approval to retain the candidate, restore the prior image within the window.
+7. Collect equal 30-minute baseline and candidate windows after excluding five minutes of warmup each. Keep gain, logging, management activity and network conditions comparable. Use the existing counters and record deltas with load. Separate intentional interruptions from steady operation. Check acquisition, clock validity, timestamp rollover, forwarding order, station, tunnel, feedback, login and UI. Authorize disruptive fault trials separately. Require zero steady USB, frame, local and Beast drops, no recurring order or duplicate regressions, stable queue occupancy and memory floors, normal temperature and no new resets. Invalidate inconclusive comparisons. Use an approved 12?24 hour soak and a comparable extended reliability run before extending the older endurance claim. No performance comparison requires extra images for this correctness release.
 
 ## Acceptance checklist
 - Exact firmware SHA and passed CI; expected hardware, SDR and sample rate.
@@ -36,7 +70,7 @@ Serial monitor may reset the device; record startup SHA and keep private logs ou
 - Wi-Fi failure rollback and recovery, VPN recovery, Beast and MLAT feedback recovery; no plaintext fallback in VPN mode.
 - Downstream PiAware synchronization and timestamp continuity; distinguish aircraft scarcity from timestamp faults. Recurring out-of-order timestamps after startup are investigated.
 - 12–24 h uninterrupted soak, then heavier traffic validation; preserve exact logs privately.
-- Factory reset only on spare or securely backed-up board with explicit approval.
+- Factory reset is excluded on this sole production receiver.
 - C6 warning retained until exact board-compatible firmware and recovery verified.
 
 Use [production acceptance](PRODUCTION_ACCEPTANCE.md) for detailed existing gates. Record pass/fail/not tested per SHA, not per branch name. No physical test is implied by a successful compile.

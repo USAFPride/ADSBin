@@ -970,6 +970,8 @@ static void demod_task(void *arg)
         const int64_t  t_cap   = blk->t_capture_us;
         const uint32_t blk_seq = blk->seq;
         /* Metadata must be copied before recycling the borrowed IQ ring item. */
+        /* Clock validity latches false, so it cannot signal a second gap. */
+        if (blk->stream_gap) demod_stream_reset(&stream_state);
         const uint64_t first_pair = blk->sample_index;
         const bool sample_clock_valid = blk->sample_clock_valid;
         const uint64_t cal_first_ticks = blk->cal_beast_ticks;

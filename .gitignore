@@ -3,7 +3,7 @@ build/
 sdkconfig
 sdkconfig.old
 managed_components/
-dependencies.lock
+!/dependencies.lock
 
 # ── Python bench harness (tools/bench) ──────────────────────────────────────
 __pycache__/
@@ -51,3 +51,5 @@ components/web_ui/*.pem
 /sdkconfig.*.local
 /sdkconfig.*.original
 /overnight_adsbin.py
+/build-validation-v1-*.config*
+/build-validation-v1-*.check

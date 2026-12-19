@@ -36,3 +36,21 @@ These are initial validation results, not a guarantee of continuous synchronizat
 ## Acceptance after cleanup
 
 Build with the validated settings, cold boot with Nano 2, check second URB acceptance, approximately 2 MS/s, nominal 8192 us gaps, zero recurring >12 ms gaps, no USB/DSP drops or submit failures, aircraft decoding and Beast forwarding. Monitor subsequent MLAT reports for synchronization and timestamp ordering. Repeat a cold boot with V3 if needed. Do not merge until build and smoke-test results are reviewed.
+
+## Offline boundary regression
+
+Run python tools/bench/native/run_usb_tests.py --historical with the merged object available. The in-memory ring and USB mocks exercise the extracted callback, gap handling and cancellation, including one-byte and empty transfers, odd followed by full, overflow, sequence wrap, repeated interruptions, submit failure, stall, removal and cancellation. Only the historical comparison expects loss. Physical DMA alignment, completion ordering, host cancellation and successful re-enumeration remain hardware gates.
+
+## RC2 interruption matrix
+
+| Input or state | Action before further delivery |
+|---|---|
+| Successful full, short, one-byte or zero-byte completion | Join or retain pending I. Do not reset solely because a transfer was short. |
+| Ring overflow with known input length | Advance complete pairs, preserve any trailing I and expose the sequence gap. |
+| Error, timeout, transfer overflow, unexpected cancellation, stall, invalid length or failed active resubmit | Discard pending I, invalidate timing, request bounded light recovery. Retire later queued completions without delivering them. |
+| Second-URB probe rejected while primary remains active | No submitted data lost. Continue the primary pipe. |
+| Deliberate cancellation or stop | Drain outstanding transfers. Require normal FIFO reset before next stream start. |
+| Removal or failed light recovery | Full teardown. Require device adoption and start sequence before delivery. |
+| Silent stall | Existing progress watchdog requests light restart. |
+
+The host error parser clears the reported URB length on packet failure. Endpoint clear alone supplies no I/Q synchronization. Light recovery drains the pipe, clears the halt, writes EP-A 0x1002 then 0x0000, pulses demodulator reset on and off, then submits. Each failed reset step blocks submission. Normal start resets EP-A before submission. A reset epoch invalidates the old sample clock for the boot. Never infer lost sample count from callback time. Physical phase after reset still requires verification.

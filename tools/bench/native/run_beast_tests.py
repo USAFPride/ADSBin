@@ -43,6 +43,15 @@ prefix += source[source.index("static void beast_peak("):source.index("static ui
 prefix += source[source.index("remote_beast_interval_t remote_beast_take_interval("):source.index("void remote_beast_get_stats(")]
 driver=r"""
 int main(void){
+    unsigned status=0;
+    assert(feedback_reply("synchronized\n",13,&status) && status==1);
+    assert(feedback_reply("synchronizing\n",14,&status) && status==2);
+    assert(feedback_reply("disconnected\n",13,&status) && status==3);
+    assert(feedback_reply("unknown\n",8,&status) && !status);
+    assert(!feedback_reply("synchronized\n\0junk\n",19,&status) && !status);
+    assert(!feedback_reply("synchronized\n\0",14,&status) && !status);
+    assert(!feedback_reply("synchronized",12,&status) && !status);
+    assert(!feedback_reply("",0,&status) && !status);
     beast_peak(&interval_capture_age,14614924);
     beast_peak(&interval_capture_age,14844231);
     beast_peak(&interval_capture_age,1);

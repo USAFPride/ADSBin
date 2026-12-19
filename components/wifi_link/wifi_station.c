@@ -61,8 +61,10 @@ static bool read_credentials(wifi_config_t *cfg)
             memset(cfg->sta.ssid, 0, sizeof(cfg->sta.ssid));
             memcpy(cfg->sta.ssid, ssid, strnlen(ssid, sizeof(cfg->sta.ssid)));
         }
-        if (device_security_get_secret("wifi_pass", pass, sizeof(pass)) == ESP_OK && pass[0]) {
-            memset(cfg->sta.password, 0, sizeof(cfg->sta.password));
+        /* Only an authenticated, explicitly empty value selects an open AP. */
+        if (device_security_get_secret("wifi_pass", pass, sizeof(pass)) != ESP_OK) {
+            memset(cfg, 0, sizeof(*cfg));
+        } else if (pass[0]) {
             memcpy(cfg->sta.password, pass, strnlen(pass, sizeof(cfg->sta.password)));
         }
         memset(pass, 0, sizeof(pass));
@@ -335,13 +337,100 @@ void wifi_station_scan_snapshot(wifi_station_scan_t *out) {
     portEXIT_CRITICAL(&s_scan_lock);
 }
 
+/* NVS can finish a failed removal at next initialization. Do not
+ * overwrite a value whose final generation is unresolved, even on retry. */
+static bool station_write_pending;
+
+static esp_err_t station_write_result(esp_err_t e)
+{
+    if(e==ESP_ERR_NVS_REMOVE_FAILED) {
+        station_write_pending=true;
+        ESP_LOGE(TAG,"Station storage pending. Reboot before retry.");
+    }
+    return e;
+}
+
+/* Empty SSID disables every station reader, including older firmware. */
+static esp_err_t commit_ssid(nvs_handle_t n, const char *ssid)
+{
+    esp_err_t e=nvs_set_str(n,"wifi_ssid",ssid);
+    return station_write_result(e==ESP_OK ? nvs_commit(n) : e);
+}
+
+static esp_err_t commit_password(const char *password)
+{
+    return station_write_result(device_security_set_secret("wifi_pass",password));
+}
+
+static esp_err_t persist_station(nvs_handle_t n, const char *ssid, const char *password)
+{
+    if(station_write_pending) return ESP_ERR_INVALID_STATE;
+    char old_ssid[33]={0},old_pass[65]={0};
+    size_t size=sizeof(old_ssid);
+    esp_err_t e=nvs_get_str(n,"wifi_ssid",old_ssid,&size);
+    if(e!=ESP_OK && e!=ESP_ERR_NVS_NOT_FOUND) return e;
+    const bool had_ssid=e==ESP_OK && old_ssid[0];
+    e=device_security_get_secret("wifi_pass",old_pass,sizeof(old_pass));
+    const bool had_pair=had_ssid && e==ESP_OK;
+    if(e!=ESP_OK && e!=ESP_ERR_NVS_NOT_FOUND) goto cleanup;
+
+    e=commit_ssid(n,"");
+    if(e!=ESP_OK) {
+        if(had_pair && !station_write_pending && commit_ssid(n,old_ssid)!=ESP_OK)
+            ESP_LOGE(TAG,"Station restore failed. Check saved network.");
+        goto cleanup;
+    }
+    e=commit_password(password);
+    if(e==ESP_OK) {
+        e=commit_ssid(n,ssid);
+        if(e==ESP_OK || !had_pair || station_write_pending) goto cleanup;
+        /* Failed publication may have changed storage. Ensure no SSID
+         * is visible before attempting to put back the old password. */
+        if(commit_ssid(n,"")!=ESP_OK) {
+            ESP_LOGE(TAG,"Station publication uncertain. Check saved network.");
+            goto cleanup;
+        }
+    }
+    if(had_pair && !station_write_pending &&
+       (commit_password(old_pass)!=ESP_OK || commit_ssid(n,old_ssid)!=ESP_OK))
+        ESP_LOGE(TAG,"Station rollback incomplete. Check saved network.");
+cleanup:
+    for(volatile char *v=old_pass;v<old_pass+sizeof(old_pass);v++) *v=0;
+    return e;
+}
+
+static esp_err_t save_pair(const char *ssid, const char *password)
+{
+    nvs_handle_t n;
+    esp_err_t e=nvs_open("web_cfg",NVS_READWRITE,&n);
+    if(e==ESP_OK) {
+        e=persist_station(n,ssid,password);
+        nvs_close(n);
+    }
+    return e;
+}
+
+/* The single HTTP handler serializes configuration, tests and provisioning
+ * requests. Exclude the asynchronous station workers while they own the pair. */
+esp_err_t wifi_station_save_pair(const char *ssid, const char *password)
+{
+    if(!ssid || !*ssid || strlen(ssid)>32 || !password || strlen(password)>63 ||
+       (*password && strlen(password)<8)) return ESP_ERR_INVALID_ARG;
+    if(s_provision_busy || s_test_running || s_reconfiguring || device_security_reset_pending())
+        return ESP_ERR_INVALID_STATE;
+    return save_pair(ssid,password);
+}
+
 /* Validate candidate on the live STA interface BEFORE committing to NVS.
  * The protected AP stays available throughout, including unsuccessful attempts.
  * The saved Wi-Fi network is restored if validation or persistence fails. */
 static void provision_worker(void *arg) {
     (void)arg;
     wifi_config_t previous={0},candidate={0};
-    bool had_previous=esp_wifi_get_config(WIFI_IF_STA,&previous)==ESP_OK;
+    if(esp_wifi_get_config(WIFI_IF_STA,&previous)!=ESP_OK) {
+        provision_status(WIFI_PROVISION_FAILED,"Unable to read current station. No change made.");
+        goto cleanup;
+    }
     memcpy(candidate.sta.ssid,s_candidate_ssid,strlen(s_candidate_ssid));
     memcpy(candidate.sta.password,s_candidate_pass,strlen(s_candidate_pass));
     candidate.sta.threshold.authmode=s_candidate_pass[0]?WIFI_AUTH_WPA2_PSK:WIFI_AUTH_OPEN;
@@ -363,49 +452,24 @@ static void provision_worker(void *arg) {
         }
     }
     if(e==ESP_OK) {
-        /* Keep a rollback copy before updating the two NVS namespaces. */
-        char prior_secret[65]={0};
-        char prior_ssid[33]={0};
-        bool had_secret=device_security_get_secret("wifi_pass",prior_secret,sizeof(prior_secret))==ESP_OK;
-        nvs_handle_t n;
-        e=nvs_open("web_cfg",NVS_READWRITE,&n);
-        if(e==ESP_OK) {
-            size_t old_size=sizeof(prior_ssid);
-            bool had_ssid=nvs_get_str(n,"wifi_ssid",prior_ssid,&old_size)==ESP_OK;
-            /* Commit the SSID first. If vault update fails, restore SSID. */
-            e=nvs_set_str(n,"wifi_ssid",s_candidate_ssid);
-            if(e==ESP_OK)e=nvs_commit(n);
-            if(e==ESP_OK) {
-                e=device_security_set_secret("wifi_pass",s_candidate_pass);
-                if(e!=ESP_OK) {
-                    esp_err_t rollback=had_ssid?nvs_set_str(n,"wifi_ssid",prior_ssid):nvs_erase_key(n,"wifi_ssid");
-                    if(rollback==ESP_OK)rollback=nvs_commit(n);
-                    if(rollback!=ESP_OK)ESP_LOGE(TAG,"SSID rollback failed: %s",esp_err_to_name(rollback));
-                    /* A vault write either commits or fails. Restore as an extra
-                     * precaution in case an underlying storage error occurred. */
-                    if(had_secret) (void)device_security_set_secret("wifi_pass",prior_secret);
-                }
-            }
-            nvs_close(n);
-        }
-        memset(prior_secret,0,sizeof(prior_secret));
+        e=save_pair(s_candidate_ssid,s_candidate_pass);
     }
     if(e!=ESP_OK) {
         ESP_LOGW(TAG,"Candidate Wi-Fi failed (%s); restoring previous station",esp_err_to_name(e));
         (void)esp_wifi_disconnect();
-        if(had_previous) {
-            (void)esp_wifi_set_config(WIFI_IF_STA,&previous);
+        if(esp_wifi_set_config(WIFI_IF_STA,&previous)==ESP_OK) {
             s_credentials_ready=previous.sta.ssid[0]!=0;
             if(s_credentials_ready)(void)esp_wifi_connect();
         } else {
             s_credentials_ready=false;
         }
-        provision_status(WIFI_PROVISION_FAILED,"Connection failed. Previous network restored.");
+        provision_status(WIFI_PROVISION_FAILED,"Connection or save failed. Check station status.");
     } else {
         s_credentials_ready=true;s_consecutive_attempts=0;
         provision_status(WIFI_PROVISION_SAVED,"Connected. Credentials saved to device vault.");
         ESP_LOGI(TAG,"New upstream Wi-Fi verified and saved");
     }
+cleanup:
     memset(&previous,0,sizeof(previous));
     memset(&candidate,0,sizeof(candidate));
     memset(s_candidate_pass,0,sizeof(s_candidate_pass));

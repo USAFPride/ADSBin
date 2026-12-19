@@ -459,6 +459,17 @@ const char *remote_beast_mlat_sync(void){
        age<0 || age>30000000LL)return "unknown";
     return state==1?"synchronized":state==2?"synchronizing":state==3?"disconnected":"unknown";
 }
+/* A valid prefix followed by NUL and extra bytes is not a status line. */
+static bool feedback_reply(const char *reply,size_t got,unsigned *state){
+    *state=0;
+    if(!got || reply[got-1]!='\n' || memchr(reply,0,got))return false;
+    /* The caller reserves a trailing zero byte. */
+    if(!strcmp(reply,"synchronized\n"))*state=1;
+    else if(!strcmp(reply,"synchronizing\n"))*state=2;
+    else if(!strcmp(reply,"disconnected\n"))*state=3;
+    else if(strcmp(reply,"unknown\n"))return false;
+    return true;
+}
 /* One absolute deadline across connect, write and read. */
 static bool feedback_wait(int fd,bool writing,int64_t deadline){
     int64_t left=deadline-esp_timer_get_time();
@@ -556,11 +567,7 @@ static unsigned feedback_poll(void){
         if(count>0){got+=(size_t)count;if(memchr(reply,'\n',got))break;}
         else if(count==0 || (errno!=EAGAIN && errno!=EWOULDBLOCK && errno!=EINTR))break;
     }
-    bool valid=true;
-    if(!strcmp(reply,"synchronized\n"))state=1;
-    else if(!strcmp(reply,"synchronizing\n"))state=2;
-    else if(!strcmp(reply,"disconnected\n"))state=3;
-    else if(strcmp(reply,"unknown\n"))valid=false;
+    bool valid=feedback_reply(reply,got,&state);
 #ifdef CONFIG_ADSBIN_REMOTE_WIREGUARD
     if(!remote_wireguard_peer_up()){state=0;valid=false;fb_stage="vpn_down";}
 #endif
